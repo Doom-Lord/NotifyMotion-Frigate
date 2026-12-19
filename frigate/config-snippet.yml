@@ -28,9 +28,11 @@ go2rtc:
   ffmpeg:
     # NotifyMotion DVR channel: Frigate's annotated picture + NotifyMotion's zone/line overlay
     # (/config/notifymotion/dvr_overlay.png, written by the service), encoded with libx264.
-    # Low delay: no input probing/buffering, both inputs on wall-clock time (-copyts).
+    # Low delay: no input probing/buffering, the camera picture on wall-clock time (-copyts). The overlay PNG
+    # is re-read 5×/s (-re paces it; wall-clock stamps on it would defeat -re and decode it ~90×/s), and both
+    # inputs start at 0 for the overlay. ~40% of one core for the whole stream.
     # TV-range BT.709 output (Frigate's MJPEG is full range; camera video and DVR decoders expect TV range).
-    nm_dvr_in: '-init_hw_device vaapi=va:/dev/dri/renderD128 -filter_hw_device va -copyts -fflags nobuffer -flags low_delay -probesize 32 -analyzeduration 0 -use_wallclock_as_timestamps 1 -f mpjpeg -i {input} -re -use_wallclock_as_timestamps 1 -f image2 -loop 1 -framerate 5 -i /config/notifymotion/dvr_overlay.png -filter_complex [0:v]scale=1280:720:in_range=pc:out_range=tv:out_color_matrix=bt709,fps=15[b];[b][1:v]overlay=eof_action=repeat,setpts=PTS-STARTPTS,format=yuv420p[v] -map [v]'
+    nm_dvr_in: '-copyts -fflags nobuffer -flags low_delay -probesize 32 -analyzeduration 0 -use_wallclock_as_timestamps 1 -f mpjpeg -i {input} -threads 1 -re -f image2 -loop 1 -framerate 5 -i /config/notifymotion/dvr_overlay.png -filter_complex [0:v]scale=1280:720:in_range=pc:out_range=tv:out_color_matrix=bt709,fps=15,setpts=PTS-STARTPTS[b];[1:v]setpts=PTS-STARTPTS[o];[b][o]overlay=eof_action=repeat,format=yuv420p[v] -map [v]'
     # libx264, one slice per frame, a keyframe every second: the Mac app's settings. With these, NotifyMotion's
     # RTSP relay and TV range, the Hikvision DVR's monitor shows the picture (h264_vaapi + go2rtc's RTSP didn't;
     # which of the three mattered wasn't narrowed down). libx264 costs ~5% of one core here.
