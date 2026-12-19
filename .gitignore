@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+.venv/
+# never commit real settings (passwords) or alarm history
+config.toml
+*.jsonl
+state.json
+# models are large; tools_yolov9_to_320.py rebuilds the 320 version
+*.xml
+*.bin
+*.onnx
+.DS_Store

@@ -1,0 +1,40 @@
+# Frigate config pieces NotifyMotion uses (merge into ~/frigate/config/config.yml). No credentials here:
+# put your own camera address in go2rtc.streams.hikvision.
+
+mqtt:
+  # Local Mosquitto (docker-compose service, see docker-compose-snippet.yml): Frigate publishes events,
+  # NotifyMotion listens.
+  enabled: true
+  host: mosquitto
+  port: 1883
+
+detectors:
+  ov:
+    type: openvino
+    device: GPU          # Intel iGPU (UHD 630 here)
+
+model:
+  # YOLOv9-s OpenVINO IR rebuilt for 320x320 (tools_yolov9_to_320.py): ~24 ms on a UHD 630.
+  model_type: yolo-generic
+  width: 320
+  height: 320
+  input_tensor: nhwc
+  input_pixel_format: bgr
+  input_dtype: int
+  path: /config/model_cache/yolov9/yolov9-s-320.xml
+  labelmap_path: /labelmap/coco-80.txt
+
+go2rtc:
+  ffmpeg:
+    # NotifyMotion DVR channel: Frigate's annotated picture + NotifyMotion's zone/line overlay
+    # (/config/notifymotion/dvr_overlay.png, written by the service), encoded on the Intel GPU.
+    # Low delay: no input probing/buffering, both inputs on wall-clock time (-copyts).
+    nm_dvr_in: '-init_hw_device vaapi=va:/dev/dri/renderD128 -filter_hw_device va -copyts -fflags nobuffer -flags low_delay -probesize 32 -analyzeduration 0 -use_wallclock_as_timestamps 1 -f mpjpeg -i {input} -re -use_wallclock_as_timestamps 1 -f image2 -loop 1 -framerate 5 -i /config/notifymotion/dvr_overlay.png -filter_complex [0:v]scale=1280:720,fps=15[b];[b][1:v]overlay=eof_action=repeat,setpts=PTS-STARTPTS,format=nv12,hwupload[v] -map [v]'
+    nm_dvr_h264: '-c:v h264_vaapi -profile:v main -g 30 -bf 0 -async_depth 1 -b:v 2500k -maxrate 3000k -flush_packets 1'
+  streams:
+    hikvision:
+      - rtsp://USER:PASSWORD@CAMERA-IP:554/Streaming/Channels/101
+    # The DVR / NVR / SecuritySpy channel: rtsp://<this laptop>:8554/hikvision_dvr (ONVIF on port 8080).
+    # Frigate refuses exec: sources, hence the templates above. Change "hikvision" in the URL for another camera.
+    hikvision_dvr:
+      - ffmpeg:http://127.0.0.1:5000/api/hikvision?height=720&fps=5&bbox=1&zones=0&timestamp=0&motion=0&regions=0&mask=0#input=nm_dvr_in#video=nm_dvr_h264

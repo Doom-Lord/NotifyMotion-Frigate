@@ -1,0 +1,440 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""config.toml: Frigate connection, speaker, zone, line, control page, health, schedule.
+Tolerant like the Mac app's settings.json: a missing or bad key takes its default (and is logged)."""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import secrets
+import tomllib
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+log = logging.getLogger("notifymotion.config")
+
+VEHICLES = frozenset({"car", "motorcycle", "bus", "truck"})
+MODES = ("once", "twice", "loop")
+DIRECTIONS = ("both", "a_to_b", "b_to_a")
+SOUNDS = ("soft-chime", "doorbell", "triple-beep", "urgent-beep", "siren-sweep", "bell-ding", "gentle-ping",
+          "modern-buzzer")
+
+
+def config_dir() -> Path:
+    if os.environ.get("NOTIFYMOTION_CONFIG_DIR"):
+        return Path(os.environ["NOTIFYMOTION_CONFIG_DIR"])
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "notifymotion"
+
+
+def state_dir() -> Path:
+    if os.environ.get("NOTIFYMOTION_STATE_DIR"):
+        return Path(os.environ["NOTIFYMOTION_STATE_DIR"])
+    return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "notifymotion"
+
+
+@dataclass
+class SoundCfg:
+    sound: str = "siren-sweep"
+    volume: float = 0.8          # 0..1, the alarm's own loudness (the card's volume is audio.sink_volume)
+    mode: str = "twice"          # once | twice | loop (until Stop, at most audio.loop_max_seconds)
+    speaker: str = ""            # "" = audio.speaker
+
+
+@dataclass
+class ZoneCfg:
+    enabled: bool = True
+    name: str = "alarm_zone"     # the Frigate zone's name
+    objects: list[str] = field(default_factory=lambda: ["person"])   # labels, or "vehicle" for all vehicles
+    min_score: float = 0.0       # extra bar on Frigate's score; 0 = trust Frigate's own threshold
+    cooldown_seconds: float = 30.0
+    rearm_after_empty_seconds: float = 5.0   # cooldown ends early once the zone was empty this long; 0 = off
+    rule: str = "feet"           # feet (Frigate's own test) | legs (bottom 40 % of the box) | any (any overlap)
+    sound: SoundCfg = field(default_factory=SoundCfg)
+
+
+@dataclass
+class LineCfg:
+    enabled: bool = True
+    zone_a: str = "line_a"       # two thin Frigate zones side by side; going A then B is a crossing A → B
+    zone_b: str = "line_b"
+    direction: str = "both"      # both | a_to_b | b_to_a
+    objects: list[str] = field(default_factory=lambda: ["person"])
+    min_score: float = 0.0
+    cooldown_seconds: float = 10.0
+    sound: SoundCfg = field(default_factory=lambda: SoundCfg(sound="doorbell", mode="once"))
+    points: list[float] = field(default_factory=list)   # x1, y1, x2, y2 (0..1) as drawn in the app
+    strip: float = 0.04                                  # width of each strip, fraction of the picture height
+
+
+@dataclass
+class FrigateCfg:
+    mqtt_host: str = "127.0.0.1"
+    mqtt_port: int = 1883
+    mqtt_username: str = ""
+    mqtt_password: str = ""
+    topic_prefix: str = "frigate"
+    api_url: str = "http://127.0.0.1:5000"     # Frigate's local unauthenticated API (stats, thumbnails)
+    ui_url: str = ""                           # link on the control page; "" = https://<this host>:8971
+    camera: str = "hikvision"                  # "" = every camera
+
+
+@dataclass
+class AudioCfg:
+    speaker: str = "usb"         # PipeWire sink: exact name, or part of its name/description; "" = default output
+    sink_volume: int = 100       # set on the speaker (and unmuted) before each alarm, percent; 0 = leave it
+    lead_in_ms: int = 300        # silence before each tone, so a sleeping USB card doesn't clip the start
+    one_alarm_at_a_time: bool = False
+    loop_max_seconds: float = 120.0
+
+
+@dataclass
+class WebCfg:
+    enabled: bool = True
+    listen: str = "0.0.0.0"
+    port: int = 8090
+    username: str = "admin"
+    password: str = ""
+
+
+@dataclass
+class HealthCfg:
+    offline_after_seconds: float = 90.0
+    offline_alarm_when_disarmed: bool = False
+    offline_sound: SoundCfg = field(default_factory=lambda: SoundCfg(sound="triple-beep", volume=0.6, mode="twice"))
+
+
+@dataclass
+class DvrCfg:
+    """A DVR/NVR adds NotifyMotion as an ONVIF camera; its Motion alarm (the DVR's beep, popup, recording) follows
+    NotifyMotion's triggers. The picture is Frigate's H.264 copy (go2rtc stream `stream`)."""
+    enabled: bool = False
+    port: int = 8080                  # ONVIF (HTTP): the DVR's "management port"
+    username: str = "admin"
+    password: str = ""
+    stream: str = "hikvision_dvr"     # go2rtc stream name in Frigate's config
+    rtsp_port: int = 8554             # Frigate's RTSP restream port
+    send_zone: bool = False           # the zone alarm also goes to the DVR
+    send_line: bool = True            # the crossing line goes to the DVR
+    when_disarmed: bool = True        # send even when NotifyMotion is disarmed (the DVR has its own arming)
+    overlay: bool = True              # draw the zone and the line on the DVR's picture (Frigate draws the boxes)
+    overlay_file: str = "~/frigate/config/notifymotion/dvr_overlay.png"   # /config/... inside Frigate
+
+
+@dataclass
+class ScheduleCfg:
+    enabled: bool = False
+    arm_at: str = "22:00"
+    disarm_at: str = "06:30"
+
+
+@dataclass
+class Config:
+    frigate: FrigateCfg = field(default_factory=FrigateCfg)
+    audio: AudioCfg = field(default_factory=AudioCfg)
+    zone: ZoneCfg = field(default_factory=ZoneCfg)
+    line: LineCfg = field(default_factory=LineCfg)
+    web: WebCfg = field(default_factory=WebCfg)
+    health: HealthCfg = field(default_factory=HealthCfg)
+    schedule: ScheduleCfg = field(default_factory=ScheduleCfg)
+    dvr: DvrCfg = field(default_factory=DvrCfg)
+    path: Path | None = None
+
+
+# MARK: - Tolerant reading
+
+
+def _take(table: dict, key: str, default, where: str, check=None):
+    if key not in table:
+        return default
+    v = table[key]
+    want = type(default)
+    ok = isinstance(v, want) or (want is float and isinstance(v, int) and not isinstance(v, bool))
+    if ok and want is list and key != "points":
+        ok = all(isinstance(x, str) for x in v)
+    if ok and check is not None:
+        ok = check(v)
+    if not ok:
+        log.warning("config: %s.%s = %r is not valid, using %r", where, key, v, default)
+        return default
+    return float(v) if want is float else v
+
+
+def _clock(v: str) -> bool:
+    return bool(re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", v))
+
+
+def _sound(t: dict, d: SoundCfg, where: str) -> SoundCfg:
+    if not isinstance(t, dict):
+        return d
+    return SoundCfg(
+        sound=_take(t, "sound", d.sound, where, lambda v: v in SOUNDS),
+        volume=_take(t, "volume", d.volume, where, lambda v: 0 <= v <= 1),
+        mode=_take(t, "mode", d.mode, where, lambda v: v in MODES),
+        speaker=_take(t, "speaker", d.speaker, where),
+    )
+
+
+def _section(raw: dict, name: str) -> dict:
+    t = raw.get(name, {})
+    return t if isinstance(t, dict) else {}
+
+
+def parse(raw: dict) -> Config:
+    c = Config()
+    f, d = _section(raw, "frigate"), c.frigate
+    c.frigate = FrigateCfg(
+        mqtt_host=_take(f, "mqtt_host", d.mqtt_host, "frigate"),
+        mqtt_port=_take(f, "mqtt_port", d.mqtt_port, "frigate", lambda v: 0 < v < 65536),
+        mqtt_username=_take(f, "mqtt_username", d.mqtt_username, "frigate"),
+        mqtt_password=_take(f, "mqtt_password", d.mqtt_password, "frigate"),
+        topic_prefix=_take(f, "topic_prefix", d.topic_prefix, "frigate", lambda v: bool(v.strip("/"))).strip("/"),
+        api_url=_take(f, "api_url", d.api_url, "frigate").rstrip("/"),
+        ui_url=_take(f, "ui_url", d.ui_url, "frigate").rstrip("/"),
+        camera=_take(f, "camera", d.camera, "frigate"),
+    )
+    a, d = _section(raw, "audio"), c.audio
+    c.audio = AudioCfg(
+        speaker=_take(a, "speaker", d.speaker, "audio"),
+        sink_volume=_take(a, "sink_volume", d.sink_volume, "audio", lambda v: 0 <= v <= 150),
+        lead_in_ms=_take(a, "lead_in_ms", d.lead_in_ms, "audio", lambda v: 0 <= v <= 3000),
+        one_alarm_at_a_time=_take(a, "one_alarm_at_a_time", d.one_alarm_at_a_time, "audio"),
+        loop_max_seconds=_take(a, "loop_max_seconds", d.loop_max_seconds, "audio", lambda v: 5 <= v <= 3600),
+    )
+    z, d = _section(raw, "zone"), c.zone
+    c.zone = ZoneCfg(
+        enabled=_take(z, "enabled", d.enabled, "zone"),
+        name=_take(z, "name", d.name, "zone", bool),
+        objects=_take(z, "objects", d.objects, "zone", bool),
+        min_score=_take(z, "min_score", d.min_score, "zone", lambda v: 0 <= v <= 1),
+        cooldown_seconds=_take(z, "cooldown_seconds", d.cooldown_seconds, "zone", lambda v: v >= 0),
+        rearm_after_empty_seconds=_take(z, "rearm_after_empty_seconds", d.rearm_after_empty_seconds, "zone",
+                                        lambda v: v >= 0),
+        rule=_take(z, "rule", d.rule, "zone", lambda v: v in ("feet", "legs", "any")),
+        sound=_sound(z.get("sound", {}), d.sound, "zone.sound"),
+    )
+    ln, d = _section(raw, "line"), c.line
+    c.line = LineCfg(
+        enabled=_take(ln, "enabled", d.enabled, "line"),
+        zone_a=_take(ln, "zone_a", d.zone_a, "line", bool),
+        zone_b=_take(ln, "zone_b", d.zone_b, "line", bool),
+        direction=_take(ln, "direction", d.direction, "line", lambda v: v in DIRECTIONS),
+        objects=_take(ln, "objects", d.objects, "line", bool),
+        min_score=_take(ln, "min_score", d.min_score, "line", lambda v: 0 <= v <= 1),
+        cooldown_seconds=_take(ln, "cooldown_seconds", d.cooldown_seconds, "line", lambda v: v >= 0),
+        sound=_sound(ln.get("sound", {}), d.sound, "line.sound"),
+        points=_take(ln, "points", d.points, "line",
+                     lambda v: len(v) in (0, 4) and all(isinstance(x, (int, float)) and 0 <= x <= 1 for x in v)),
+        strip=_take(ln, "strip", d.strip, "line", lambda v: 0.005 <= v <= 0.3),
+    )
+    c.line.points = [float(x) for x in c.line.points]
+    if c.line.zone_a == c.line.zone_b:
+        log.warning("config: line.zone_a and line.zone_b are the same zone: the line is off")
+        c.line.enabled = False
+    w, d = _section(raw, "web"), c.web
+    c.web = WebCfg(
+        enabled=_take(w, "enabled", d.enabled, "web"),
+        listen=_take(w, "listen", d.listen, "web"),
+        port=_take(w, "port", d.port, "web", lambda v: 0 < v < 65536),
+        username=_take(w, "username", d.username, "web", bool),
+        password=_take(w, "password", d.password, "web"),
+    )
+    h, d = _section(raw, "health"), c.health
+    c.health = HealthCfg(
+        offline_after_seconds=_take(h, "offline_after_seconds", d.offline_after_seconds, "health", lambda v: v >= 15),
+        offline_alarm_when_disarmed=_take(h, "offline_alarm_when_disarmed", d.offline_alarm_when_disarmed, "health"),
+        offline_sound=_sound(h.get("offline_sound", {}), d.offline_sound, "health.offline_sound"),
+    )
+    s, d = _section(raw, "schedule"), c.schedule
+    c.schedule = ScheduleCfg(
+        enabled=_take(s, "enabled", d.enabled, "schedule"),
+        arm_at=_take(s, "arm_at", d.arm_at, "schedule", _clock),
+        disarm_at=_take(s, "disarm_at", d.disarm_at, "schedule", _clock),
+    )
+    v, d = _section(raw, "dvr"), c.dvr
+    c.dvr = DvrCfg(
+        enabled=_take(v, "enabled", d.enabled, "dvr"),
+        port=_take(v, "port", d.port, "dvr", lambda x: 0 < x < 65536),
+        username=_take(v, "username", d.username, "dvr", bool),
+        password=_take(v, "password", d.password, "dvr"),
+        stream=_take(v, "stream", d.stream, "dvr", lambda x: bool(re.fullmatch(r"[\w.-]+", x))),
+        rtsp_port=_take(v, "rtsp_port", d.rtsp_port, "dvr", lambda x: 0 < x < 65536),
+        send_zone=_take(v, "send_zone", d.send_zone, "dvr"),
+        send_line=_take(v, "send_line", d.send_line, "dvr"),
+        when_disarmed=_take(v, "when_disarmed", d.when_disarmed, "dvr"),
+        overlay=_take(v, "overlay", d.overlay, "dvr"),
+        overlay_file=_take(v, "overlay_file", d.overlay_file, "dvr", lambda x: x.endswith(".png")),
+    )
+    return c
+
+
+def load(path: Path) -> Config:
+    with open(path, "rb") as fh:
+        c = parse(tomllib.load(fh))
+    c.path = path
+    if c.web.enabled and not c.web.password:
+        log.warning("config: web.password is empty: the control page is off")
+        c.web.enabled = False
+    if c.dvr.enabled and not c.dvr.password:
+        log.warning("config: dvr.password is empty: the DVR channel is off")
+        c.dvr.enabled = False
+    if c.dvr.enabled and c.web.enabled and c.dvr.port == c.web.port:
+        log.warning("config: dvr.port is the control page's port: the DVR channel is off")
+        c.dvr.enabled = False
+    return c
+
+
+def to_dict(c: Config) -> dict:
+    d = asdict(c)
+    d.pop("path", None)
+    return d
+
+
+def _toml_value(v) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return repr(v)
+    if isinstance(v, str):
+        return json.dumps(v, ensure_ascii=False)
+    if isinstance(v, list):
+        return "[" + ", ".join(_toml_value(x) for x in v) + "]"
+    raise TypeError(f"cannot write {type(v).__name__} to TOML")
+
+
+def to_toml(c: Config) -> str:
+    out = ["# NotifyMotion for Frigate. Written by the NotifyMotion app; you can still edit it by hand",
+           "# (then: systemctl --user restart notifymotion). Sounds: " + " ".join(SOUNDS)]
+
+    def table(name: str, d: dict) -> None:
+        out.append(f"\n[{name}]")
+        subs = []
+        for k, v in d.items():
+            if isinstance(v, dict):
+                subs.append((f"{name}.{k}", v))
+            else:
+                out.append(f"{k} = {_toml_value(v)}")
+        for n, sub in subs:
+            table(n, sub)
+
+    for name, d in to_dict(c).items():
+        table(name, d)
+    return "\n".join(out) + "\n"
+
+
+def save(c: Config, path: Path) -> None:
+    """Atomically, readable by this user only (it holds the control-page password)."""
+    text = to_toml(c)
+    tomllib.loads(text)  # never write a file we can't read back
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(text)
+    os.replace(tmp, path)
+
+
+def write_default(path: Path) -> None:
+    """First run: the commented default config with a fresh control-page password, readable by this user only."""
+    text = DEFAULT_TOML.replace("@PASSWORD@", secrets.token_urlsafe(12))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(text)
+
+
+DEFAULT_TOML = """\
+# NotifyMotion for Frigate. Restart after editing:  systemctl --user restart notifymotion
+# Sounds: soft-chime doorbell triple-beep urgent-beep siren-sweep bell-ding gentle-ping modern-buzzer
+# Modes: once | twice | loop (until Stop on the control page, at most audio.loop_max_seconds)
+
+[frigate]
+mqtt_host = "127.0.0.1"
+mqtt_port = 1883
+topic_prefix = "frigate"
+api_url = "http://127.0.0.1:5000"   # Frigate's local API (camera health, thumbnails)
+ui_url = ""                         # Frigate link on the control page; empty = https://<this laptop>:8971
+camera = "hikvision"                # empty = every camera
+
+[audio]
+speaker = "usb"          # the UGREEN card: exact PipeWire sink name or part of it (notifymotion --speakers lists them)
+                         # if it is missing, alarms play on the default output (the laptop's speaker)
+sink_volume = 100        # the card's volume, set (and unmuted) before every alarm; 0 = leave it alone
+lead_in_ms = 300         # silence before each tone so a sleeping USB card doesn't cut off the start
+one_alarm_at_a_time = false
+loop_max_seconds = 120
+
+# Draw a zone with this name in Frigate (Settings -> Masks / Zones). Frigate counts an object as inside
+# when the bottom middle of its box (the feet) is in the zone.
+[zone]
+enabled = true
+name = "alarm_zone"
+objects = ["person"]          # labels, or "vehicle" = car, motorcycle, bus, truck
+min_score = 0.0               # extra bar on Frigate's score (0..1); 0 = trust Frigate
+cooldown_seconds = 30
+rearm_after_empty_seconds = 5 # the cooldown ends early once the zone has been empty this long; 0 = off
+rule = "feet"                 # feet (Frigate's test) | legs (bottom 40 % of the box touches the zone) | any
+
+[zone.sound]
+sound = "siren-sweep"
+volume = 0.8
+mode = "twice"
+speaker = ""                  # empty = audio.speaker
+
+# The crossing line = two thin Frigate zones drawn side by side along the line.
+# Entering line_a then line_b is a crossing A -> B.
+[line]
+enabled = true
+zone_a = "line_a"
+zone_b = "line_b"
+direction = "both"            # both | a_to_b | b_to_a
+objects = ["person"]
+min_score = 0.0
+cooldown_seconds = 10
+
+[line.sound]
+sound = "doorbell"
+volume = 0.8
+mode = "once"
+speaker = ""
+
+# Control page for your phone: http://<this laptop's IP>:8090
+[web]
+enabled = true
+listen = "0.0.0.0"
+port = 8090
+username = "admin"
+password = "@PASSWORD@"
+
+# Camera offline (Frigate gets no frames) for this long -> a warning tone (when armed).
+[health]
+offline_after_seconds = 90
+offline_alarm_when_disarmed = false
+
+[health.offline_sound]
+sound = "triple-beep"
+volume = 0.6
+mode = "twice"
+speaker = ""
+
+# Arm and disarm automatically at these times (you can still change it by hand in between).
+[schedule]
+enabled = false
+arm_at = "22:00"
+disarm_at = "06:30"
+
+# DVR channel: add this laptop to your DVR as an ONVIF camera (port below, this username / password);
+# the DVR's Motion alarm (its beep) follows NotifyMotion. Picture: Frigate's go2rtc stream `stream`.
+[dvr]
+enabled = false
+port = 8080
+username = "admin"
+password = ""
+stream = "hikvision_dvr"
+rtsp_port = 8554
+send_zone = false
+send_line = true
+when_disarmed = true
+overlay = true          # zone + line on the DVR's picture (Frigate draws the boxes)
+overlay_file = "~/frigate/config/notifymotion/dvr_overlay.png"
+"""
