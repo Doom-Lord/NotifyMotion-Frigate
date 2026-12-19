@@ -492,7 +492,8 @@ class SettingsWindow(Adw.Window):
         self.switch(st, "Restart the picture if it freezes", ["dvr", "watchdog"],
                     subtitle="Checks the picture every 30 s while a DVR watches; restarts Frigate's stream if stuck")
         pic = Adw.ActionRow(title="Picture sent to the DVR",
-                            subtitle=f"rtsp://{ip}:{d['rtsp_port']}/{d['stream']}", subtitle_selectable=True)
+                            subtitle=f"rtsp://{ip}:{d['relay_port'] if d.get('relay', True) else d['rtsp_port']}/{d['stream']}",
+                            subtitle_selectable=True)
         st.add(pic)
 
         def show(r):

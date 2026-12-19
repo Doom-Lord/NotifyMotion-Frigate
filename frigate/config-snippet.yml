@@ -27,10 +27,14 @@ model:
 go2rtc:
   ffmpeg:
     # NotifyMotion DVR channel: Frigate's annotated picture + NotifyMotion's zone/line overlay
-    # (/config/notifymotion/dvr_overlay.png, written by the service), encoded on the Intel GPU.
+    # (/config/notifymotion/dvr_overlay.png, written by the service), encoded with libx264.
     # Low delay: no input probing/buffering, both inputs on wall-clock time (-copyts).
-    nm_dvr_in: '-init_hw_device vaapi=va:/dev/dri/renderD128 -filter_hw_device va -copyts -fflags nobuffer -flags low_delay -probesize 32 -analyzeduration 0 -use_wallclock_as_timestamps 1 -f mpjpeg -i {input} -re -use_wallclock_as_timestamps 1 -f image2 -loop 1 -framerate 5 -i /config/notifymotion/dvr_overlay.png -filter_complex [0:v]scale=1280:720,fps=15[b];[b][1:v]overlay=eof_action=repeat,setpts=PTS-STARTPTS,format=nv12,hwupload[v] -map [v]'
-    nm_dvr_h264: '-c:v h264_vaapi -profile:v main -g 30 -bf 0 -async_depth 1 -b:v 2500k -maxrate 3000k -flush_packets 1'
+    # TV-range BT.709 output (Frigate's MJPEG is full range; camera video and DVR decoders expect TV range).
+    nm_dvr_in: '-init_hw_device vaapi=va:/dev/dri/renderD128 -filter_hw_device va -copyts -fflags nobuffer -flags low_delay -probesize 32 -analyzeduration 0 -use_wallclock_as_timestamps 1 -f mpjpeg -i {input} -re -use_wallclock_as_timestamps 1 -f image2 -loop 1 -framerate 5 -i /config/notifymotion/dvr_overlay.png -filter_complex [0:v]scale=1280:720:in_range=pc:out_range=tv:out_color_matrix=bt709,fps=15[b];[b][1:v]overlay=eof_action=repeat,setpts=PTS-STARTPTS,format=yuv420p[v] -map [v]'
+    # libx264, one slice per frame, a keyframe every second: the Mac app's settings. With these, NotifyMotion's
+    # RTSP relay and TV range, the Hikvision DVR's monitor shows the picture (h264_vaapi + go2rtc's RTSP didn't;
+    # which of the three mattered wasn't narrowed down). libx264 costs ~5% of one core here.
+    nm_dvr_h264: '-c:v libx264 -preset veryfast -profile:v main -pix_fmt yuv420p -threads 2 -x264-params sliced-threads=0:rc-lookahead=0:sync-lookahead=0:scenecut=0 -g 15 -bf 0 -b:v 2500k -maxrate 3000k -bufsize 3000k -color_range tv -colorspace bt709 -flush_packets 1'
   streams:
     hikvision:
       - rtsp://USER:PASSWORD@CAMERA-IP:554/Streaming/Channels/101

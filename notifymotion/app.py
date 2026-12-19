@@ -23,6 +23,8 @@ from .dvr_overlay import DvrOverlay
 from .dvr_watchdog import DvrWatchdog
 from .geometry import parse_coords
 from .onvif import OnvifServer, StreamInfo, lan_address
+from .rtsp_relay import RtspRelay
+from .rtsp_server import RTSPServer
 from .rules import Rules, Trigger
 
 log = logging.getLogger("notifymotion")
@@ -43,7 +45,12 @@ def _write_json(path: Path, data) -> None:
 
 def _dvr_server(c: Config) -> tuple:
     d = c.dvr
-    return (d.enabled, d.port, d.username, d.password, d.stream, d.rtsp_port)
+    return (d.enabled, d.port, d.username, d.password, d.stream, d.rtsp_port, d.relay, d.relay_port)
+
+
+def dvr_stream_port(d) -> int:
+    """The RTSP port the DVR is sent to: NotifyMotion's relay, or Frigate's go2rtc."""
+    return d.relay_port if d.relay else d.rtsp_port
 
 
 MORNING = "07:00"     # "mute until morning" without a schedule
@@ -113,6 +120,8 @@ class App:
         self.dvr_error: str | None = None
         self.overlay: DvrOverlay | None = None
         self.watchdog: DvrWatchdog | None = None
+        self.rtsp: RTSPServer | None = None
+        self.relay: RtspRelay | None = None
         self.mqtt = Subscriber(cfg.frigate.mqtt_host, cfg.frigate.mqtt_port, [f"{p}/events", f"{p}/available"],
                                self.on_message, None, cfg.frigate.mqtt_username, cfg.frigate.mqtt_password)
 
@@ -209,6 +218,10 @@ class App:
             self.overlay.stop()
         if self.watchdog:
             self.watchdog.stop()
+        if self.relay:
+            self.relay.stop()
+        if self.rtsp:
+            self.rtsp.stop()
         self.player.close()
 
     def _loop(self) -> None:
@@ -309,7 +322,18 @@ class App:
         self.overlay.start()
         self.watchdog = DvrWatchdog(self)
         self.watchdog.start()
-        stream = StreamInfo(rtsp_port=d.rtsp_port, rtsp_path="/" + d.stream)
+        if d.relay:
+            rtsp = RTSPServer(d.relay_port, d.username, d.password)
+            try:
+                rtsp.start()
+            except OSError as e:
+                self.dvr_error = f"RTSP port {d.relay_port}: {e.strerror or e}"
+                log.error("DVR channel off: %s", self.dvr_error)
+                return
+            self.rtsp = rtsp
+            self.relay = RtspRelay(rtsp, f"rtsp://127.0.0.1:{d.rtsp_port}/{d.stream}")
+            self.relay.start()
+        stream = StreamInfo(rtsp_port=dvr_stream_port(d), rtsp_path="/" + d.stream)
         srv = OnvifServer(d.port, d.username, d.password, stream, self._dvr_snapshot, name="NotifyMotion")
         try:
             srv.start()
@@ -541,6 +565,9 @@ class App:
             ip = lan_address() or "<this laptop>"
             out["address"] = ip
             out["onvif"] = f"{ip}:{d.port}"
-            out["stream"] = f"rtsp://{ip}:{d.rtsp_port}/{d.stream}"
+            out["stream"] = f"rtsp://{ip}:{dvr_stream_port(d)}/{d.stream}"
+            if self.rtsp:
+                out["viewers"] = self.rtsp.viewer_hosts
+                out["relay_error"] = self.relay.error if self.relay and not self.relay.connected else None
         out["warning"] = dvr_warning(out, (datetime.now() - self.started_at).total_seconds())
         return out

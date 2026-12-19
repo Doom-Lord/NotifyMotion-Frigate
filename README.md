@@ -54,9 +54,10 @@ SecuritySpy.
                        │                              zone/line overlay → H.264 (GPU)
                        ▼                                       │  rtsp://<laptop>:8554/<camera>_dvr
            NotifyMotion service (systemd user service)         ▼
-             ├─ alarm rules: zone, line, cooldowns     DVR / NVR / SecuritySpy
-             ├─ sound ──▶ the alarm speaker                ▲
-             ├─ ONVIF camera + motion alarm, port 8080 ────┘
+             ├─ alarm rules: zone, line, cooldowns     SecuritySpy (or the relay below)
+             ├─ sound ──▶ the alarm speaker
+             ├─ RTSP relay of that stream, port 8556 ──▶ DVR / NVR
+             ├─ ONVIF camera + motion alarm, port 8080 ──▶ DVR / NVR
              ├─ phone page + API, port 8090 ◀── desktop app, tray icon, phone
              └─ camera health (Frigate's API)
 ```
@@ -185,7 +186,12 @@ address, port and password to enter in the DVR, and a **Send Test Alarm** button
 
 **Frigate side**: the `nm_dvr_in` / `nm_dvr_h264` templates and the `<camera>_dvr` stream from
 [`config-snippet.yml`](frigate/config-snippet.yml). go2rtc encodes the stream on the Intel GPU only while
-someone watches; every extra viewer gets a copy at no extra GPU cost.
+someone watches; every extra viewer gets a copy at no extra GPU cost. The DVR is sent to NotifyMotion's own
+RTSP server on **8556** (`dvr.relay`), which re-serves that stream as the Mac app did (parameter sets in
+front of each keyframe, a viewer starts at a keyframe). With go2rtc's own RTSP, a Hikvision DVR recorded the
+channel and passed it to Hik-Connect but its monitor said "No Link". The DVR's web page live view doesn't show
+this channel either way; check the monitor or Hik-Connect. The service
+also checks the picture every 30 s while a DVR watches and restarts the stream if it freezes (`dvr.watchdog`).
 
 **On a Hikvision DVR / NVR**: Camera → IP Camera → Custom Add: Protocol **ONVIF**, the laptop's IP,
 Management Port **8080**, the user name and password from Settings → DVR, Transfer Protocol **TCP**. Then
@@ -229,7 +235,7 @@ only). You can edit it by hand, then `systemctl --user restart notifymotion`. Se
 | `~/frigate/config/notifymotion/dvr_overlay.png` | the DVR overlay (written by the service) |
 
 ## Security
-NotifyMotion is made for a trusted home network. **Never forward its ports (8080, 8090, 8554) to the internet**:
+NotifyMotion is made for a trusted home network. **Never forward its ports (8080, 8090, 8554, 8556) to the internet**:
 use a VPN (e.g. WireGuard or Tailscale) to reach the phone page from outside.
 
 - The phone page / API (8090) uses HTTP Basic auth over plain HTTP: anyone who can watch your Wi-Fi traffic can
@@ -238,7 +244,7 @@ use a VPN (e.g. WireGuard or Tailscale) to reach the phone page from outside.
   sends alarms only to the subscribing DVR's own address or another LAN IP (not to loopback, link-local or host
   names).
 - The RTSP picture (8554) is served by Frigate's go2rtc, with no password by default: anyone on your network can
-  watch it.
+  watch it. The relay for the DVR (8556) asks for the DVR user name and password (Digest or Basic).
 - `config.toml` holds these passwords and is saved readable by you only (`0600`).
 
 ## Troubleshooting
@@ -248,9 +254,9 @@ use a VPN (e.g. WireGuard or Tailscale) to reach the phone page from outside.
 | No sound | `notifymotion --speakers`; Settings → Alarm → speaker and ▶ test |
 | The zone never rings | the zone name in Settings → Detection must exist in Frigate for that camera (the app shows a banner if not) |
 | The line never rings | each strip should be about a stride wide, so a walking person is detected in both |
-| DVR / SecuritySpy doesn't connect | ONVIF is on **8080**, video on **8554**; `journalctl --user -u notifymotion` logs each new DVR address and refused logins |
+| DVR / SecuritySpy doesn't connect | ONVIF is on **8080**, video on **8556** for the DVR (relay) and **8554** (go2rtc); `journalctl --user -u notifymotion` logs each new DVR address and refused logins |
 | DVR doesn't beep | Settings → DVR shows its alarm subscriptions; set the channel's Motion action in the DVR; **Send Test Alarm** |
-| Another device can't reach the laptop | a firewall: `sudo ufw allow 8080,8090,8554/tcp` |
+| Another device can't reach the laptop | a firewall: `sudo ufw allow 8080,8090,8554,8556/tcp` |
 
 ## Development
 ```sh

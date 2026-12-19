@@ -139,6 +139,14 @@ class SettingsApiTests(unittest.TestCase):
         self.assertEqual(e.exception.code, 400)
         e.exception.close()
 
+    def test_dvr_relay_port_clash_refused(self):
+        cfg = to_dict(self.app.cfg)
+        cfg["dvr"].update(enabled=True, password="x", relay_port=cfg["dvr"]["port"])
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            self.call("/api/config", cfg)
+        self.assertEqual(e.exception.code, 400)
+        e.exception.close()
+
     def test_send_choice_needs_no_restart(self):
         cfg = to_dict(self.app.cfg)
         cfg["dvr"]["send_zone"] = True
@@ -155,6 +163,7 @@ class DvrChannelTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         cfg = Config()
         cfg.dvr.enabled, cfg.dvr.password, cfg.dvr.port = True, "pw", 0
+        cfg.dvr.relay_port = 0                               # never the live service's RTSP port
         cfg.frigate.api_url = "http://127.0.0.1:9"          # never the real Frigate
         cfg.dvr.overlay_file = str(Path(self.tmp.name) / "dvr_overlay.png")  # never the live overlay
         with mock.patch("notifymotion.audio.list_sinks", return_value=[]):

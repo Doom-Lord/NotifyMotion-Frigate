@@ -190,6 +190,10 @@ class Handler(BaseHTTPRequestHandler):
         if new.dvr.enabled and new.web.enabled and new.dvr.port == new.web.port:
             self._json({"error": f"The DVR port can't be the control page's port ({new.web.port})."}, 400)
             return
+        if new.dvr.enabled and new.dvr.relay and new.dvr.relay_port in (
+                new.dvr.port, new.dvr.rtsp_port, new.web.port if new.web.enabled else None):
+            self._json({"error": f"The DVR's RTSP port ({new.dvr.relay_port}) is already used by another part."}, 400)
+            return
         try:
             save(new, self.app.cfg.path)
         except (OSError, ValueError, TypeError) as e:

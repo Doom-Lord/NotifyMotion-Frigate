@@ -124,6 +124,8 @@ class DvrCfg:
     password: str = ""
     stream: str = "hikvision_dvr"     # go2rtc stream name in Frigate's config
     rtsp_port: int = 8554             # Frigate's RTSP restream port
+    relay: bool = True                # the DVR gets the picture from NotifyMotion's own RTSP server (relay_port)
+    relay_port: int = 8556            # that server's port (the Hikvision monitor said No Link with go2rtc's)
     send_zone: bool = False           # the zone alarm also goes to the DVR
     send_line: bool = True            # the crossing line goes to the DVR
     when_disarmed: bool = True        # send even when NotifyMotion is disarmed (the DVR has its own arming)
@@ -288,6 +290,8 @@ def _parse(raw: dict) -> Config:
         password=_take(v, "password", d.password, "dvr"),
         stream=_take(v, "stream", d.stream, "dvr", lambda x: bool(re.fullmatch(r"[\w.-]+", x))),
         rtsp_port=_take(v, "rtsp_port", d.rtsp_port, "dvr", lambda x: 0 < x < 65536),
+        relay=_take(v, "relay", d.relay, "dvr"),
+        relay_port=_take(v, "relay_port", d.relay_port, "dvr", lambda x: 1024 <= x < 65536),
         send_zone=_take(v, "send_zone", d.send_zone, "dvr"),
         send_line=_take(v, "send_line", d.send_line, "dvr"),
         when_disarmed=_take(v, "when_disarmed", d.when_disarmed, "dvr"),
@@ -464,6 +468,8 @@ username = "admin"
 password = ""
 stream = "hikvision_dvr"
 rtsp_port = 8554
+relay = true            # the DVR's picture comes from NotifyMotion's own RTSP server on relay_port
+relay_port = 8556
 send_zone = false
 send_line = true
 when_disarmed = true
