@@ -24,7 +24,7 @@ from .config import SOUNDS, parse, save, to_dict
 log = logging.getLogger("notifymotion.web")
 
 EVENT_ID = re.compile(r"^[A-Za-z0-9.\-]{1,64}$")
-MUTES = {"15": 15, "60": 60, "rearm": None}
+MUTES = {"15": 15, "60": 60, "rearm": None, "morning": "morning"}
 
 
 class _Server(ThreadingHTTPServer):
@@ -143,9 +143,12 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/mute":
             key = str(body.get("for", ""))
             if key not in MUTES:
-                self._json({"error": "for must be 15, 60 or rearm"}, 400)
+                self._json({"error": "for must be 15, 60, morning or rearm"}, 400)
                 return
-            app.mute(MUTES[key])
+            if key == "morning":
+                app.mute_until_morning()
+            else:
+                app.mute(MUTES[key])
         elif path == "/api/unmute":
             app.unmute()
         elif path == "/api/stop":
@@ -243,7 +246,8 @@ section h2{font-size:13px;color:var(--dim);margin:0 0 8px;text-transform:upperca
 <div class="state" id="state"><b>…</b><span>connecting</span></div>
 <div class="row"><button class="primary" id="arm" onclick="post('/api/arm',{on:!S.armed})">…</button></div>
 <div class="row"><button onclick="post('/api/mute',{for:'15'})">Mute 15 min</button>
-<button onclick="post('/api/mute',{for:'60'})">Mute 1 h</button>
+<button onclick="post('/api/mute',{for:'60'})">Mute 1 h</button></div>
+<div class="row"><button onclick="post('/api/mute',{for:'morning'})">Mute until morning</button>
 <button onclick="post('/api/mute',{for:'rearm'})">Mute until armed</button></div>
 <div class="row" id="unmuteRow" style="display:none"><button onclick="post('/api/unmute')">Unmute</button></div>
 <div class="err" id="err"></div>
@@ -274,13 +278,16 @@ function render(s){S=s;const st=$('state');
  h+=kv('Frigate',s.frigate===false?'offline':s.frigate?'online':'—',s.frigate===false?'bad':s.frigate?'ok':'');
  h+=kv('Event link (MQTT)',s.mqtt?'connected':'disconnected',s.mqtt?'ok':'bad');
  h+=kv('Speaker',sp.connected?sp.name:'MISSING → '+sp.name,sp.connected?'ok':'bad');
+ const d=s.dvr||{};
+ if(d.enabled)h+=kv('DVR channel',d.warning?'problem':d.subscribers+(d.subscribers===1?' DVR':' DVRs')+' subscribed',d.warning?'bad':'ok');
+ if(d.warning)h+=kv('',d.warning,'warn');
  if(s.schedule.enabled)h+=kv('Schedule','arms '+s.schedule.arm_at+', disarms '+s.schedule.disarm_at);
  $('health').innerHTML=h;
  $('hist').innerHTML=s.history.length?s.history.map(e=>{
   if(e.source==='camera')return `<div class="ev"><span class="ph">camera</span><div>${esc(e.result)}<small>${esc(when(e.time))}</small></div></div>`;
   const what=e.source==='zone'?`${esc(e.label)} in ${esc(s.zone.name)}`:`${esc(e.label)} crossed ${esc(DIR[e.direction]||'')}`;
   const img=e.event_id?`<a href="/api/snapshot/${encodeURIComponent(e.event_id)}" target="_blank"><img loading="lazy" src="/api/thumb/${encodeURIComponent(e.event_id)}" alt=""></a>`:'<span class="ph"></span>';
-  return `<div class="ev">${img}<div>${what} · ${Math.round(e.score*100)}%<small>${esc(when(e.time))} · ${esc(RES[e.result]||e.result)}</small></div></div>`}).join(''):'<small style="color:var(--dim)">None yet</small>';
+  return `<div class="ev">${img}<div>${what} · ${Math.round(e.score*100)}%<small>${esc(when(e.time))} · ${esc(RES[e.result]||e.result)}${e.dvr?' · DVR: '+esc(e.dvr):''}</small></div></div>`}).join(''):'<small style="color:var(--dim)">None yet</small>';
 }
 async function post(p,b){try{const r=await fetch(p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});
  if(!r.ok)throw new Error((await r.json()).error||r.status);render(await r.json());$('err').textContent=''}catch(e){$('err').textContent='Failed: '+e.message}}

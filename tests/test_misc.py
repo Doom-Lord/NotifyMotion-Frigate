@@ -17,7 +17,8 @@ from unittest import mock
 
 from notifymotion import mqtt
 from notifymotion.alarm import Snooze, decide, next_play
-from notifymotion.app import in_window
+from notifymotion.app import dvr_warning, in_window, next_morning
+from notifymotion.config import ScheduleCfg
 from notifymotion.audio import padded, resolve
 from notifymotion.config import DEFAULT_TOML, parse, pick_camera
 
@@ -49,6 +50,26 @@ class AlarmPolicy(unittest.TestCase):   # same cases as the Mac app's test_core
         self.assertFalse(in_window(datetime(2026, 1, 1, 6, 30), "22:00", "06:30"))
         self.assertTrue(in_window(datetime(2026, 1, 1, 10, 0), "09:00", "17:00"))
         self.assertFalse(in_window(datetime(2026, 1, 1, 18, 0), "09:00", "17:00"))
+
+
+    def test_next_morning(self):
+        off, on = ScheduleCfg(enabled=False), ScheduleCfg(enabled=True, disarm_at="06:30")
+        self.assertEqual(next_morning(datetime(2026, 1, 1, 23, 10), off), datetime(2026, 1, 2, 7, 0))
+        self.assertEqual(next_morning(datetime(2026, 1, 2, 2, 0), off), datetime(2026, 1, 2, 7, 0))
+        self.assertEqual(next_morning(datetime(2026, 1, 2, 7, 0), off), datetime(2026, 1, 3, 7, 0))
+        self.assertEqual(next_morning(datetime(2026, 1, 1, 23, 10), on), datetime(2026, 1, 2, 6, 30))
+
+    def test_dvr_warning(self):
+        ok = {"enabled": True, "running": True, "subscribers": 1, "problems": [], "overlay": True}
+        self.assertIsNone(dvr_warning(ok, 999))
+        self.assertIsNone(dvr_warning({"enabled": False, "running": False}, 999))
+        self.assertIn("port 8080", dvr_warning(dict(ok, running=False, error="port 8080: in use"), 999))
+        self.assertEqual(dvr_warning(dict(ok, problems=["alarms can't reach 192.168.1.20: HTTP 500"]), 999),
+                         "Alarms can't reach 192.168.1.20: HTTP 500")
+        self.assertIsNone(dvr_warning(dict(ok, subscribers=0), 30))             # just started: give the DVR time
+        self.assertIn("No DVR is subscribed", dvr_warning(dict(ok, subscribers=0), 999))
+        self.assertIn("python3-cairo", dvr_warning(dict(ok, overlay_error="python3-cairo is not installed"), 999))
+        self.assertIsNone(dvr_warning(dict(ok, overlay=False, overlay_error="x"), 999))
 
 
 class ConfigTests(unittest.TestCase):

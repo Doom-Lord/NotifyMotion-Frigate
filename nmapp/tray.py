@@ -80,7 +80,8 @@ class Tray:
         m.append(self.armed_item)
         self.stop_item = self._item(m, "Stop the Sound", lambda: self._call(self.api.stop))
         mute = Gtk.Menu()
-        for label, key in (("For 15 minutes", "15"), ("For 1 hour", "60"), ("Until armed again", "rearm")):
+        for label, key in (("For 15 minutes", "15"), ("For 1 hour", "60"), ("Until morning", "morning"),
+                           ("Until armed again", "rearm")):
             self._item(mute, label, lambda k=key: self._call(self.api.mute, k))
         self._item(m, "Mute").set_submenu(mute)
         self.unmute_item = self._item(m, "Unmute", lambda: self._call(self.api.unmute))
@@ -123,11 +124,14 @@ class Tray:
         elif not st["armed"]:
             icon, tip, head = "notifymotion-disarmed-symbolic", "NotifyMotion: disarmed", "Disarmed"
         elif st["muted"]:
-            icon, tip, head = "notifymotion-muted-symbolic", "NotifyMotion: muted", "Armed, muted"
+            until = "" if st.get("mute_until_rearmed") or not st.get("mute_until") else f" until {st['mute_until'][11:16]}"
+            icon, tip, head = "notifymotion-muted-symbolic", f"NotifyMotion: muted{until}", f"Armed, muted{until}"
         else:
             icon, tip, head = "notifymotion-armed-symbolic", "NotifyMotion: armed", "Armed"
         if st and not st["speaker"]["connected"]:
             tip += f"\nSpeaker missing: playing on {st['speaker']['name']}"
+        if st and (st.get("dvr") or {}).get("warning"):
+            tip += f"\nDVR: {st['dvr']['warning']}"
         if st and st["camera"].get("online") is False:
             tip += f"\nCamera {st['camera']['name']} offline"
             icon = "dialog-warning-symbolic" if st["armed"] else icon

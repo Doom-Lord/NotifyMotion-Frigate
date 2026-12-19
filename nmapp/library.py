@@ -113,7 +113,7 @@ class LibraryWindow(Adw.Window):
         info = Adw.PreferencesGroup()
         self.rows = {}
         for key, title in (("what", "What"), ("when", "When"), ("score", "Score"), ("result", "Alarm"),
-                           ("camera", "Camera")):
+                           ("dvr", "DVR"), ("camera", "Camera")):
             r = Adw.ActionRow(title=title, subtitle="", subtitle_selectable=True)
             r.add_css_class("property")
             info.add(r)
@@ -284,6 +284,8 @@ class LibraryWindow(Adw.Window):
         if e.get("speaker"):
             res += f" on {e['speaker']}"
         self.rows["result"].set_subtitle(res)
+        self.rows["dvr"].set_visible(bool(e.get("dvr")))     # only alarms the DVR channel handled
+        self.rows["dvr"].set_subtitle(e.get("dvr") or "")
         self.rows["camera"].set_subtitle(e.get("camera") or "—")
         self.big.set_paintable(self.thumbs.get(eid) if eid else None)
         self.big_msg.set_label("Loading…" if eid else "")

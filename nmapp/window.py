@@ -87,6 +87,7 @@ class MainWindow(Adw.ApplicationWindow):
         mute_menu = Gio.Menu()
         mute_menu.append("Mute for 15 minutes", "app.mute::15")
         mute_menu.append("Mute for 1 hour", "app.mute::60")
+        mute_menu.append("Mute until morning", "app.mute::morning")
         mute_menu.append("Mute until armed again", "app.mute::rearm")
         mute_menu.append("Unmute", "app.unmute")
         header.pack_start(Gtk.MenuButton(icon_name="audio-volume-muted-symbolic", menu_model=mute_menu,
@@ -397,6 +398,8 @@ class MainWindow(Adw.ApplicationWindow):
         elif self.cfg and self.frigate_cfg and self.cfg["line"]["enabled"] and \
                 not {self.cfg["line"]["zone_a"], self.cfg["line"]["zone_b"]} <= set(zones):
             text, button, action = "The crossing line isn't drawn yet: it can't ring.", "Draw Line", "draw-line"
+        elif (st.get("dvr") or {}).get("warning"):
+            text, button, action = st["dvr"]["warning"], "DVR Settings", "settings-dvr"
         self._banner_action = action
         if text:
             self.banner.set_title(text)
@@ -411,6 +414,8 @@ class MainWindow(Adw.ApplicationWindow):
             self.app.open_settings("alarm")
         elif a == "settings-detection":
             self.app.open_settings("detection")
+        elif a == "settings-dvr":
+            self.app.open_settings("dvr")
         elif a == "draw-line":
             self.start_drawing("line")
 

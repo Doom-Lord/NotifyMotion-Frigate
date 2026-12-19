@@ -94,6 +94,16 @@ class SettingsApiTests(unittest.TestCase):
         self.assertEqual(disk["schedule"]["arm_at"], "22:00")
         self.assertEqual(Path(self.cfg.path).stat().st_mode & 0o777, 0o600)
 
+    def test_mute_until_morning(self):
+        from datetime import datetime
+        st = self.call("/api/mute", {"for": "morning"})
+        self.assertTrue(st["muted"] and not st["mute_until_rearmed"])
+        until = datetime.fromisoformat(st["mute_until"])
+        self.assertTrue(0 < (until - datetime.now()).total_seconds() <= 24 * 3600)
+        self.assertEqual((until.hour, until.minute),
+                         (6, 30) if self.app.cfg.schedule.enabled else (7, 0))
+        self.assertIn("warning", st["dvr"])
+
     def test_control_page_change_restarts(self):
         cfg = to_dict(self.app.cfg)
         cfg["web"]["username"] = "me"

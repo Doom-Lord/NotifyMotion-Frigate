@@ -45,6 +45,17 @@ def _dvr_server(c: Config) -> tuple:
     return (d.enabled, d.port, d.username, d.password, d.stream, d.rtsp_port)
 
 
+MORNING = "07:00"     # "mute until morning" without a schedule
+
+
+def next_morning(now: datetime, schedule) -> datetime:
+    """When "until morning" ends: the schedule's disarm time when the schedule is on, else MORNING; always the
+    next such time after `now` (tonight's mute ends tomorrow, an early-morning mute ends today)."""
+    h, m = (schedule.disarm_at if schedule.enabled else MORNING).split(":")
+    t = now.replace(hour=int(h), minute=int(m), second=0, microsecond=0)
+    return t if t > now else t + timedelta(days=1)
+
+
 def in_window(now: datetime, start: str, end: str) -> bool:
     """Is the clock time `now` inside start..end (which may wrap past midnight)?"""
     def mins(s: str) -> int:
@@ -52,6 +63,25 @@ def in_window(now: datetime, start: str, end: str) -> bool:
         return int(h) * 60 + int(m)
     t, a, b = now.hour * 60 + now.minute, mins(start), mins(end)
     return a <= t < b if a <= b else (t >= a or t < b)
+
+
+DVR_SUBSCRIBE_GRACE = 120.0   # s after starting before "no DVR subscribed" counts as a problem
+
+
+def dvr_warning(st: dict, up_seconds: float) -> str | None:
+    """One line on what is wrong with the DVR channel (for banners, the tray and the phone page); None when fine."""
+    if not st.get("enabled"):
+        return None
+    if not st.get("running"):
+        return f"The DVR channel isn't running: {st.get('error') or 'restart the service'}"
+    if st.get("problems"):
+        text = "; ".join(st["problems"])
+        return text[:1].upper() + text[1:]
+    if st.get("subscribers", 0) == 0 and up_seconds >= DVR_SUBSCRIBE_GRACE:
+        return "No DVR is subscribed to the alarm: check the DVR's camera settings and its IP address"
+    if st.get("overlay") and st.get("overlay_error"):
+        return f"DVR picture overlay: {st['overlay_error']}"
+    return None
 
 
 class App:
@@ -428,6 +458,15 @@ class App:
             log.info("muted %s", "until re-armed" if minutes is None else f"for {minutes} min")
             self._save()
 
+    def mute_until_morning(self) -> datetime:
+        with self.lock:
+            until = next_morning(datetime.now(), self.cfg.schedule)
+            self.snooze = Snooze(until=until)
+            self.player.stop()
+            log.info("muted until %s", until.strftime("%a %H:%M"))
+            self._save()
+            return until
+
     def unmute(self) -> None:
         with self.lock:
             self.snooze = Snooze()
@@ -494,4 +533,5 @@ class App:
             out["address"] = ip
             out["onvif"] = f"{ip}:{d.port}"
             out["stream"] = f"rtsp://{ip}:{d.rtsp_port}/{d.stream}"
+        out["warning"] = dvr_warning(out, (datetime.now() - self.started_at).total_seconds())
         return out
