@@ -128,8 +128,11 @@ class SettingsWindow(Adw.Window):
         self.cfg = copy.deepcopy(self.saved)
         self.build()
 
-    def save(self) -> None:
+    def save(self, close_after: bool = False) -> None:
+        """Save the changes; with close_after, close the window once they are saved (not when that fails)."""
         if not self.cfg or self.cfg == self.saved:
+            if close_after:
+                self.close()
             return
         self.save_btn.set_sensitive(False)
         cfg = copy.deepcopy(self.cfg)
@@ -142,9 +145,13 @@ class SettingsWindow(Adw.Window):
                 msg += ". Not used: " + "; ".join(r["warnings"])
             if r.get("restart"):
                 msg += ". The service is restarting…"
-            self.toast(msg, 8 if r.get("warnings") else 4)
+            if close_after:
+                self.app.toast(msg)         # the main window's toast: this one is closing
+                self.close()
+            else:
+                self.toast(msg, 8 if r.get("warnings") else 4)
             if r.get("restart"):
-                GLib.timeout_add(3500, lambda: (self.app.config_changed(), False)[1])
+                self.app.after_restart(r.get("started"))
             else:
                 self.app.config_changed()
 
@@ -169,7 +176,7 @@ class SettingsWindow(Adw.Window):
                 self.saved = self.cfg
                 self.close()
             elif resp == "save":
-                self.save()
+                self.save(close_after=True)
         d.connect("response", answered)
         d.present(self)
         return True

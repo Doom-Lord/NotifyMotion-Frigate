@@ -62,11 +62,12 @@ class LibraryWindow(Adw.Window):
         filters = Gtk.Box(spacing=8, margin_start=12, margin_end=12, margin_top=6, margin_bottom=6)
         self.day_dd = Gtk.DropDown(model=Gtk.StringList.new(["All days"]))
         self.days: list[date | None] = [None]
+        self._quiet = False                  # True while the day list is rebuilt: filter once, afterwards
         self.what_dd = Gtk.DropDown(model=Gtk.StringList.new([t for _, t in WHAT]))
         self.who_dd = Gtk.DropDown(model=Gtk.StringList.new([t for _, t in WHO]))
         self.res_dd = Gtk.DropDown(model=Gtk.StringList.new([t for _, t in RESULT]))
         for dd in (self.day_dd, self.what_dd, self.who_dd, self.res_dd):
-            dd.connect("notify::selected", lambda *_: self.apply_filter())
+            dd.connect("notify::selected", lambda *_: self._quiet or self.apply_filter())
             filters.append(dd)
 
         self.flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, min_children_per_line=2,
@@ -150,8 +151,12 @@ class LibraryWindow(Adw.Window):
             days = sorted({d for d in map(_day, hist) if d}, reverse=True)
             cur = self.days[self.day_dd.get_selected()] if self.day_dd.get_selected() < len(self.days) else None
             self.days = [None] + days
-            self.day_dd.set_model(Gtk.StringList.new(["All days"] + [day_label(d) for d in days]))
-            self.day_dd.set_selected(self.days.index(cur) if cur in self.days else 0)
+            self._quiet = True
+            try:
+                self.day_dd.set_model(Gtk.StringList.new(["All days"] + [day_label(d) for d in days]))
+                self.day_dd.set_selected(self.days.index(cur) if cur in self.days else 0)
+            finally:
+                self._quiet = False
             self.apply_filter()
 
         def error(e):

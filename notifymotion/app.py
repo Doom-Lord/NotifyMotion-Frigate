@@ -458,6 +458,7 @@ class App:
             z, ln = self.cfg.zone, self.cfg.line
             return {
                 "version": VERSION,
+                "started": self.started_at.isoformat(timespec="microseconds"),
                 "armed": self.armed,
                 "muted": self.snooze.is_active(now),
                 "mute_until": self.snooze.until.isoformat(timespec="minutes") if self.snooze.until else None,

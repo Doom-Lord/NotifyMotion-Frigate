@@ -36,6 +36,13 @@ def open_app(*args: str) -> None:
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def _key(e: dict) -> str:
+    """Tells history entries apart: the service's id (newer services), else what the entry says."""
+    if isinstance(e.get("id"), int):
+        return f"#{e['id']}"
+    return "|".join(str(e.get(k) or "") for k in ("time", "event_id", "source", "direction", "result"))
+
+
 class Tray:
     def __init__(self):
         self.api = Api()
@@ -145,13 +152,13 @@ class Tray:
     def _notify_new(self, history: list[dict], st: dict) -> None:
         if not history:
             return
-        newest = history[0].get("time", "") + history[0].get("event_id", "")
+        newest = _key(history[0])
         if self._seen is None:          # first look: don't announce old alarms
             self._seen = newest
             return
         fresh = []
         for e in history:
-            if e.get("time", "") + e.get("event_id", "") == self._seen:
+            if _key(e) == self._seen:
                 break
             fresh.append(e)
         self._seen = newest

@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import subprocess
 import sys
+import time
 
 import gi
 
@@ -176,6 +177,39 @@ class Application(Adw.Application):
             self.window.reload_config()
         if self.settings_win:
             self.settings_win.reload()
+
+    def after_restart(self, old_started: str | None, then=None, timeout: float = 20.0):
+        """The service is restarting: once the new one answers (or after `timeout` s), reload everything and call
+        then(ok). `old_started` is the old service's "started" (None: any answer after the first second counts)."""
+        deadline, first = time.monotonic() + timeout, time.monotonic() + 1.0
+
+        def poll():
+            self.api.reload()                   # the control page's port or password may have changed
+            run_async(self.api.status, done=answered, error=lambda e: retry())
+            return False
+
+        def answered(st):
+            new = st.get("started") if isinstance(st, dict) else None
+            back = (new != old_started) if old_started and new else time.monotonic() >= first
+            if back:
+                finish(True)
+            else:
+                retry()
+
+        def retry():
+            if time.monotonic() >= deadline:
+                finish(False)
+            else:
+                GLib.timeout_add(500, poll)
+
+        def finish(ok):
+            self.config_changed()
+            if not ok:
+                self.toast("The service hasn't come back after its restart: check it with "
+                           "“systemctl --user status notifymotion”")
+            if then:
+                then(ok)
+        GLib.timeout_add(500, poll)
 
     # MARK: actions
 

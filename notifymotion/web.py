@@ -206,7 +206,8 @@ class Handler(BaseHTTPRequestHandler):
         restart = self.app.apply_config(new)
         if restart:  # systemd starts it again (Restart=always); scheduled before the reply goes out
             threading.Timer(0.5, lambda: os.kill(os.getpid(), signal.SIGTERM)).start()
-        self._json({"ok": True, "warnings": warnings, "restart": restart})
+        self._json({"ok": True, "warnings": warnings, "restart": restart,
+                    "started": self.app.started_at.isoformat(timespec="microseconds")})  # to see the restart end
 
 
 def serve(app) -> _Server:

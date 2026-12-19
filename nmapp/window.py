@@ -12,7 +12,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
-from .client import run_async  # noqa: E402
+from .client import ApiError, run_async  # noqa: E402
 from .geometry import coords_str, parse_coords  # noqa: E402
 from .live import LiveView  # noqa: E402
 
@@ -31,6 +31,17 @@ def frigate_objects(objects: list[str]) -> list[str]:
         o = "car" if o == "vehicle" else o
         if o not in out:
             out.append(o)
+    return out
+
+
+def _zone_value(z: dict) -> dict:
+    """A zone from Frigate's /api/config, as set_zones writes it back."""
+    coords = z.get("coordinates", "")
+    if isinstance(coords, list):
+        coords = ",".join(str(c) for c in coords)
+    out = {"coordinates": coords}
+    if z.get("objects"):
+        out["objects"] = list(z["objects"])
     return out
 
 
@@ -476,8 +487,25 @@ class MainWindow(Adw.ApplicationWindow):
         self.save_btn.set_sensitive(False)
 
         def write():
+            """Frigate first (it checks the zone), then NotifyMotion; if that fails, put Frigate's zones back."""
+            try:
+                before = (self.api.frigate_config().get("cameras", {}).get(cam, {}).get("zones") or {})
+            except Exception:  # noqa: BLE001 - without it there is just no undo
+                before = None
             self.api.set_zones(cam, zones)
-            return self.api.save_config(cfg)
+            try:
+                return self.api.save_config(cfg)
+            except Exception as e:
+                undo = {n: _zone_value(before[n]) for n in zones if n in (before or {})}
+                if before is not None and not undo:     # new zone names: unused until saved here
+                    raise ApiError(f"{e}. Frigate has the new {kind}, unused until it's saved here") from e
+                try:
+                    if before is None:
+                        raise ApiError("Frigate's old zones weren't read")
+                    self.api.set_zones(cam, undo)
+                except Exception as e2:  # noqa: BLE001
+                    raise ApiError(f"{e}. Frigate keeps the new {kind} ({e2}): save again to match them") from e
+                raise ApiError(f"{e}. Frigate's zones were put back") from e
 
         def done(r):
             self.live.end()
