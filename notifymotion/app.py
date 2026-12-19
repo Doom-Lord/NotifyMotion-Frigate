@@ -17,7 +17,7 @@ from pathlib import Path
 from . import VERSION
 from .alarm import Snooze, decide
 from .audio import NAMES, SoundPlayer
-from .config import Config, SoundCfg
+from .config import Config, SoundCfg, pick_camera
 from .mqtt import Subscriber
 from .dvr_overlay import DvrOverlay
 from .geometry import parse_coords
@@ -70,6 +70,7 @@ class App:
         self.frigate_available: bool | None = None
         self.camera = {"online": None, "fps": None, "since": None, "error": None}
         self._camera_ok_at = time.monotonic()
+        self._only_camera: str | None = None    # Frigate's camera when it has just one (for "all cameras")
         self._schedule_last: bool | None = None
         self._stop = threading.Event()
         self.started_at = datetime.now()
@@ -92,14 +93,26 @@ class App:
         except (OSError, ValueError, TypeError):
             pass
         self._history_lines = 0
+        self._next_id = 1
         try:
             lines = (self.state_dir / "history.jsonl").read_text().splitlines()
             self._history_lines = len(lines)
-            for line in lines[-HISTORY_MAX:]:
+            by_id: dict[int, dict] = {}
+            for line in lines[-HISTORY_MAX * 3 // 2:]:
                 try:
-                    self.history.append(json.loads(line))
+                    e = json.loads(line)
                 except ValueError:
-                    pass
+                    continue
+                if not isinstance(e, dict):
+                    continue
+                if "patch" in e:                 # a later change to an entry (e.g. the DVR's answer)
+                    if isinstance(e["patch"], dict) and e.get("id") in by_id:
+                        by_id[e["id"]].update(e["patch"])
+                    continue
+                self.history.append(e)
+                if isinstance(e.get("id"), int):
+                    by_id[e["id"]] = e
+                    self._next_id = max(self._next_id, e["id"] + 1)
         except OSError:
             pass
 
@@ -112,10 +125,22 @@ class App:
             log.error("saving state failed: %s", e)
 
     def _remember(self, entry: dict) -> None:
+        """Add to the history (call with self.lock held). Each entry gets a unique, increasing id."""
+        entry["id"] = self._next_id
+        self._next_id += 1
         self.history.append(entry)
+        self._append_history(entry)
+
+    def _amend(self, entry: dict, **changes) -> None:
+        """Change an entry already in the history, in memory and on disk (call with self.lock held)."""
+        entry.update(changes)
+        if "id" in entry:
+            self._append_history({"id": entry["id"], "patch": changes})
+
+    def _append_history(self, line: dict) -> None:
         try:
             with open(self.state_dir / "history.jsonl", "a") as fh:
-                fh.write(json.dumps(entry) + "\n")
+                fh.write(json.dumps(line) + "\n")
             self._history_lines += 1
             if self._history_lines > HISTORY_MAX * 3 // 2:
                 self._history_lines = len(self.history)
@@ -179,7 +204,9 @@ class App:
         except (OSError, ValueError) as e:
             self.zone_shape_error = f"Frigate's config not read: {e}"
             return
-        cam = cams.get(cfg.frigate.camera) or (next(iter(cams.values())) if len(cams) == 1 else {})
+        self._only_camera = pick_camera("", cams)
+        name = pick_camera(cfg.frigate.camera, cams)
+        cam = (cams.get(name) or {}) if name else {}
         det = cam.get("detect") or {}
         w, h = det.get("width") or 0, det.get("height") or 0
         z = (cam.get("zones") or {}).get(cfg.zone.name)
@@ -192,6 +219,8 @@ class App:
         if (pts, w, h) != self.zone_shape:
             log.info("zone %s: %s rule with Frigate's outline (%d points)", cfg.zone.name, cfg.zone.rule, len(pts))
         with self.lock:
+            if self.cfg is not cfg:             # the settings changed meanwhile: their own fetch is under way
+                return
             self.zone_shape = (pts, w, h)
             if self.rules.zone:
                 self.rules.zone.set_shape(pts, w, h)
@@ -254,7 +283,9 @@ class App:
         self.onvif, self.dvr_error = srv, None
 
     def _dvr_snapshot(self) -> bytes | None:
-        cam = self.cfg.frigate.camera or "hikvision"
+        cam = self.cfg.frigate.camera or self._only_camera
+        if not cam:                             # all cameras, and Frigate has several (or isn't answering)
+            return None
         try:
             with urllib.request.urlopen(f"{self.cfg.frigate.api_url}/api/{cam}/latest.jpg?h=720", timeout=4) as r:
                 return r.read()
@@ -274,7 +305,7 @@ class App:
 
         def done(text: str) -> None:
             with self.lock:
-                entry["dvr"] = text
+                self._amend(entry, dvr=text)
             log.info("DVR: %s", text)
         self.onvif.trigger(done)
 
@@ -305,6 +336,7 @@ class App:
             with urllib.request.urlopen(f"{self.cfg.frigate.api_url}/api/stats", timeout=5) as r:
                 stats = json.loads(r.read())
             cams = stats.get("cameras", {})
+            self._only_camera = pick_camera("", cams)
             vals = [cams.get(cam, {}).get("camera_fps")] if cam else [c.get("camera_fps") for c in cams.values()]
             vals = [float(v) for v in vals if isinstance(v, (int, float))]
             fps = min(vals) if vals else None
@@ -355,8 +387,9 @@ class App:
             or _dvr_server(old) != _dvr_server(new)
         with self.lock:
             self.cfg = new
-            self.rules = Rules(new.zone, new.line, new.frigate.camera)
-            if self.rules.zone:
+            if self.rules.reconfigure(new.zone, new.line, new.frigate.camera):
+                self.zone_shape = ([], 0, 0)    # another zone or camera: Frigate's feet test until it's fetched
+            elif self.rules.zone:
                 self.rules.zone.set_shape(*self.zone_shape)
             self.player.cfg = new.audio
             self._schedule_last = in_window(datetime.now(), new.schedule.arm_at, new.schedule.disarm_at) \

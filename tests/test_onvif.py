@@ -50,7 +50,8 @@ def soap(port, body, path="/onvif/device_service", header=None, timeout=10):
         with urllib.request.urlopen(req, timeout=timeout) as r:
             code, data = r.status, r.read()
     except urllib.error.HTTPError as e:
-        code, data = e.code, e.read()
+        with e:
+            code, data = e.code, e.read()
     return code, ET.fromstring(data).find("s:Body", NS)
 
 
@@ -91,6 +92,7 @@ def test_http_digest_works_instead_of_ws_security(server):
     with _raises(urllib.error.HTTPError) as e:
         urllib.request.urlopen(f"http://127.0.0.1:{port}/snapshot.jpg", timeout=5)
     assert e.value.code == 401
+    e.value.close()
 
 
 def test_capabilities_services_profile_and_stream_address(server):
@@ -129,6 +131,7 @@ def test_a_dtd_is_refused(server):
     with _raises(urllib.error.HTTPError) as e:
         urllib.request.urlopen(req, timeout=5)
     assert e.value.code == 400
+    e.value.close()
 
 
 def _states(body) -> dict[str, tuple[str, str]]:
@@ -173,6 +176,34 @@ def test_pull_point_motion_alarm(server):
     assert code == 400
 
 
+def test_bad_message_limit_is_a_fault_not_a_crash(server):
+    _, port = server
+    _, body = soap(port, "<tev:CreatePullPointSubscription/>", "/onvif/events_service")
+    path = "/" + body.findtext(".//wsa:Address", None, NS).split("/", 3)[3]
+    code, body = soap(port, "<tev:PullMessages><tev:Timeout>PT0S</tev:Timeout><tev:MessageLimit>lots"
+                            "</tev:MessageLimit></tev:PullMessages>", path)
+    assert code == 400 and "MessageLimit" in ET.tostring(body).decode()
+
+
+def test_bad_content_length_is_refused(server):
+    _, port = server
+    for value in (b"abc", b"-1"):
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as c:
+            c.sendall(b"POST /onvif/device_service HTTP/1.1\r\nHost: x\r\nContent-Length: " + value + b"\r\n\r\n")
+            assert c.recv(4096).startswith(b"HTTP/1.1 400")
+
+
+def test_push_consumers_must_be_real_lan_addresses():
+    assert O.consumer_allowed("http://192.168.1.20:30960/notify", "192.168.1.20")
+    assert O.consumer_allowed("http://192.168.1.21/notify", "192.168.1.20")       # another NIC of the DVR
+    assert O.consumer_allowed("http://127.0.0.1:9/notify", "127.0.0.1")             # the subscriber itself
+    assert not O.consumer_allowed("http://127.0.0.1:9/notify", "192.168.1.20")
+    assert not O.consumer_allowed("http://0.0.0.0/notify", "192.168.1.20")
+    assert not O.consumer_allowed("http://169.254.169.254/latest", "192.168.1.20")
+    assert not O.consumer_allowed("http://localhost/notify", "192.168.1.20")
+    assert "&lt;x&gt;" in O.fault("Sender", "<x>")
+
+
 def test_subscriptions_expire(server, monkeypatch):
     srv, port = server
     s = srv.events.subscribe(time.time() + 0.3)
@@ -210,6 +241,7 @@ def test_push_subscription_gets_notify(server):
         assert states == [("Initialized", "false"), ("Changed", "true"), ("Changed", "false")]
     finally:
         cons.shutdown()
+        cons.server_close()
 
 
 def test_post_notify_counts_a_reset_after_the_reply_as_delivered():

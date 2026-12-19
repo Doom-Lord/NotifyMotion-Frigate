@@ -108,6 +108,7 @@ class SettingsApiTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as e:
             self.call("/api/config", cfg)
         self.assertEqual(e.exception.code, 400)
+        e.exception.close()
 
     def test_dvr_gets_a_password_and_restarts(self):
         cfg = to_dict(self.app.cfg)
@@ -126,6 +127,7 @@ class SettingsApiTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as e:
             self.call("/api/config", cfg)
         self.assertEqual(e.exception.code, 400)
+        e.exception.close()
 
     def test_send_choice_needs_no_restart(self):
         cfg = to_dict(self.app.cfg)
@@ -143,6 +145,8 @@ class DvrChannelTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         cfg = Config()
         cfg.dvr.enabled, cfg.dvr.password, cfg.dvr.port = True, "pw", 0
+        cfg.frigate.api_url = "http://127.0.0.1:9"          # never the real Frigate
+        cfg.dvr.overlay_file = str(Path(self.tmp.name) / "dvr_overlay.png")  # never the live overlay
         with mock.patch("notifymotion.audio.list_sinks", return_value=[]):
             self.app = App(cfg, Path(self.tmp.name))
         self.app.player.play = lambda *a, **k: False
@@ -153,6 +157,8 @@ class DvrChannelTests(unittest.TestCase):
 
     def tearDown(self):
         self.app.onvif.stop()
+        if self.app.overlay:
+            self.app.overlay.stop()
         self.tmp.cleanup()
 
     def fire(self, source):
@@ -171,6 +177,25 @@ class DvrChannelTests(unittest.TestCase):
         st = self.app.status()["dvr"]
         self.assertTrue(st["running"] and st["alarm"])
         self.assertEqual(st["subscribers"], 1)
+
+    def test_the_dvr_answer_is_kept_across_a_restart(self):
+        import socket
+        import time
+        with socket.socket() as s:                      # a port nothing listens on: the push fails
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        self.app.onvif.events.subscribe(9e9, f"http://127.0.0.1:{port}/notify")
+        e = self.fire("line")
+        for _ in range(100):
+            if "not delivered" in e["dvr"]:
+                break
+            time.sleep(0.05)
+        self.assertIn("not delivered", e["dvr"])
+        with mock.patch("notifymotion.audio.list_sinks", return_value=[]):
+            again = App(Config(), Path(self.tmp.name))
+        (old,) = [x for x in again.history if x.get("id") == e["id"]]
+        self.assertEqual(old["dvr"], e["dvr"])
+        self.assertEqual(again._next_id, e["id"] + 1)
 
     def test_zone_not_sent_by_default(self):
         e = self.fire("zone")

@@ -19,7 +19,7 @@ from notifymotion import mqtt
 from notifymotion.alarm import Snooze, decide, next_play
 from notifymotion.app import in_window
 from notifymotion.audio import padded, resolve
-from notifymotion.config import DEFAULT_TOML, parse
+from notifymotion.config import DEFAULT_TOML, parse, pick_camera
 
 
 class AlarmPolicy(unittest.TestCase):   # same cases as the Mac app's test_core
@@ -35,6 +35,13 @@ class AlarmPolicy(unittest.TestCase):   # same cases as the Mac app's test_core
         self.assertIsNone(next_play("twice", 3, 2, 120))
         self.assertIsNone(next_play("loop", 119.5, 50, 120))
         self.assertEqual(next_play("loop", 10, 5, 120), 1.0)
+
+    def test_pick_camera(self):
+        self.assertEqual(pick_camera("", {"porch": {}}), "porch")              # all cameras, Frigate has one
+        self.assertIsNone(pick_camera("", {"porch": {}, "yard": {}}))         # several: no guessing
+        self.assertIsNone(pick_camera("", {}))
+        self.assertEqual(pick_camera("yard", {"porch": {}, "yard": {}}), "yard")
+        self.assertIsNone(pick_camera("garage", {"porch": {}}))
 
     def test_schedule_window(self):
         self.assertTrue(in_window(datetime(2026, 1, 1, 23, 0), "22:00", "06:30"))
@@ -167,9 +174,11 @@ class WebTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as e:
             self.req("/api/status", auth=None)
         self.assertEqual(e.exception.code, 401)
+        e.exception.close()
         with mock.patch("notifymotion.web.time.sleep"), self.assertRaises(urllib.error.HTTPError) as e:
             self.req("/api/status", auth=("admin", "nope"))
         self.assertEqual(e.exception.code, 401)
+        e.exception.close()
 
     def test_actions(self):
         self.assertIn(b"NotifyMotion", self.req("/").read())
@@ -180,9 +189,11 @@ class WebTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as e:
             self.req("/api/arm", {"on": True}, ctype="text/plain")   # a cross-site form can't do this
         self.assertEqual(e.exception.code, 415)
+        e.exception.close()
         with self.assertRaises(urllib.error.HTTPError) as e:
             self.req("/api/thumb/..%2Fconfig")
         self.assertEqual(e.exception.code, 404)
+        e.exception.close()
 
 
 if __name__ == "__main__":

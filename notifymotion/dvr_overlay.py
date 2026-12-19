@@ -14,6 +14,7 @@ import urllib.request
 import zlib
 from pathlib import Path
 
+from .config import pick_camera
 from .geometry import parse_coords
 from .overlay import render_png
 
@@ -72,7 +73,8 @@ class DvrOverlay:
         try:
             with urllib.request.urlopen(f"{cfg.frigate.api_url}/api/config", timeout=5) as r:
                 cams = json.load(r).get("cameras", {})
-            c = cams.get(cfg.frigate.camera or "hikvision") or {}
+            name = pick_camera(cfg.frigate.camera, cams)
+            c = (cams.get(name) or {}) if name else {}
             det = c.get("detect") or {}
             self.zones = {n: parse_coords(z.get("coordinates"), det.get("width") or 0, det.get("height") or 0)
                           for n, z in (c.get("zones") or {}).items()}

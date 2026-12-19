@@ -47,6 +47,13 @@ class ZoneTests(unittest.TestCase):
         r.tick(20)
         self.assertEqual(r.handle(ev("new", "b", ["alarm_zone"]), 20), [])
 
+    def test_false_positive_stops_holding_the_zone(self):
+        r = rules(ZoneCfg(cooldown_seconds=300, rearm_after_empty_seconds=5))
+        self.assertTrue(r.handle(ev("new", "a", ["alarm_zone"]), 0))
+        r.handle(ev("update", "a", ["alarm_zone"], fp=True), 2)                 # Frigate drops it, no "end" yet
+        r.tick(8)                                                                 # empty 6 s: re-armed
+        self.assertTrue(r.handle(ev("new", "b", ["alarm_zone"]), 9))
+
     def test_parked_car_neither_rings_nor_blocks_rearm(self):
         r = rules(ZoneCfg(objects=["person", "vehicle"], cooldown_seconds=60, rearm_after_empty_seconds=5))
         self.assertEqual(r.handle(ev("new", "p", ["alarm_zone"], label="car", stationary=True), 0), [])
@@ -182,6 +189,38 @@ class LineTests(unittest.TestCase):
         r.handle(ev("new", "a", ["line_a"]), 0)
         r.handle(ev("end", "a", ["line_a"]), 1)
         self.assertEqual(r.handle(ev("new", "a", ["line_b"]), 2), [])
+
+
+class ReconfigureTests(unittest.TestCase):
+    def test_unrelated_change_keeps_cooldowns_and_takes_new_values(self):
+        r = rules(ZoneCfg(cooldown_seconds=60, rearm_after_empty_seconds=0), LineCfg())
+        zone = r.zone
+        r.zone.set_shape([(0, 0), (1, 0), (1, 1)], 100, 100)
+        self.assertTrue(r.handle(ev("new", "a", ["alarm_zone"]), 0))
+        z2 = ZoneCfg(cooldown_seconds=60, rearm_after_empty_seconds=0, min_score=0.1)
+        z2.sound.volume = 0.2
+        self.assertFalse(r.reconfigure(z2, LineCfg(direction="a_to_b"), "hikvision"))
+        self.assertIs(r.zone, zone)
+        self.assertEqual(r.zone.cfg.min_score, 0.1)
+        self.assertEqual(r.line.cfg.direction, "a_to_b")
+        self.assertEqual(len(r.zone.polygon), 3)
+        self.assertEqual(r.handle(ev("new", "b", ["alarm_zone"]), 5), [])         # still cooling down
+
+    def test_another_zone_or_camera_starts_afresh(self):
+        r = rules(ZoneCfg(cooldown_seconds=60))
+        r.zone.set_shape([(0, 0), (1, 0), (1, 1)], 100, 100)
+        r.handle(ev("new", "a", ["alarm_zone"]), 0)
+        self.assertTrue(r.reconfigure(ZoneCfg(name="yard", cooldown_seconds=60), LineCfg(enabled=False), "hikvision"))
+        self.assertEqual(r.zone.polygon, [])                                     # the old outline isn't used
+        self.assertTrue(r.handle(ev("new", "b", ["yard"]), 1))
+        self.assertTrue(r.reconfigure(ZoneCfg(name="yard"), LineCfg(enabled=False), "garage"))
+        self.assertTrue(r.handle(ev("new", "c", ["yard"], camera="garage"), 2))
+
+    def test_new_objects_keep_the_outline(self):
+        r = rules()
+        r.zone.set_shape([(0, 0), (1, 0), (1, 1)], 100, 100)
+        self.assertFalse(r.reconfigure(ZoneCfg(objects=["person", "vehicle"]), LineCfg(enabled=False), "hikvision"))
+        self.assertEqual((len(r.zone.polygon), r.zone.frame), (3, (100, 100)))
 
 
 if __name__ == "__main__":

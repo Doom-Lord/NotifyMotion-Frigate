@@ -116,6 +116,8 @@ class ZoneRule:
             self._refresh(kind, now)
             return None
         if obj.get("false_positive"):
+            if self.occupants.pop(eid, None) is not None:   # no longer holds the zone "occupied"
+                self._refresh(kind, now)
             return None
         self.last_seen[eid] = now
         inside = self.inside(obj)
@@ -214,6 +216,31 @@ class Rules:
         self.camera = camera
         self.zone = ZoneRule(zone) if zone.enabled else None
         self.line = LineRule(line) if line.enabled else None
+
+    def reconfigure(self, zone: ZoneCfg, line: LineCfg, camera: str = "") -> bool:
+        """Take new settings, keeping cooldowns and tracked objects unless what they mean changed (another camera,
+        zone or watched objects). → True when the zone's outline no longer applies (another camera or zone)."""
+        new_cam = camera != self.camera
+        self.camera = camera
+        old_z = self.zone.cfg if self.zone else None
+        shape_gone = new_cam or old_z is None or old_z.name != zone.name
+        if not zone.enabled:
+            self.zone = None
+        elif shape_gone or old_z.objects != zone.objects:
+            polygon, frame = (self.zone.polygon, self.zone.frame) if self.zone else ([], (0, 0))
+            self.zone = ZoneRule(zone)
+            if not shape_gone:
+                self.zone.set_shape(polygon, *frame)
+        else:
+            self.zone.cfg = zone
+        old_l = self.line.cfg if self.line else None
+        if not line.enabled:
+            self.line = None
+        elif new_cam or old_l is None or (old_l.zone_a, old_l.zone_b) != (line.zone_a, line.zone_b):
+            self.line = LineRule(line)
+        else:
+            self.line.cfg = line
+        return shape_gone
 
     def handle(self, msg: dict, now: float) -> list[Trigger]:
         if not isinstance(msg, dict):

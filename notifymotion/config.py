@@ -144,6 +144,14 @@ class Config:
 # MARK: - Tolerant reading
 
 
+def pick_camera(configured: str, cams: dict) -> str | None:
+    """The Frigate camera to use: the configured one, or Frigate's only camera when watching all; None when
+    that is unclear (the configured one is missing, or there are several)."""
+    if configured:
+        return configured if configured in cams else None
+    return next(iter(cams)) if len(cams) == 1 else None
+
+
 def _take(table: dict, key: str, default, where: str, check=None):
     if key not in table:
         return default

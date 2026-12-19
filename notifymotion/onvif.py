@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import hmac
 import hashlib
+import ipaddress
 import logging
 import os
 import re
@@ -80,6 +81,7 @@ MAX_TERMINATION = 3600
 MAX_SUBSCRIPTIONS = 16
 MAX_PULL_WAIT = 30.0       # s a PullMessages may wait for an event
 MAX_BODY = 256 * 1024
+MAX_MESSAGE_LIMIT = 100  # messages one PullMessages may take
 
 NS = {
     "s": "http://www.w3.org/2003/05/soap-envelope",
@@ -431,7 +433,7 @@ def notify_envelope(msgs: str) -> str:
 
 def fault(code: str, reason: str, sub: str = "ter:ActionNotSupported") -> str:
     return envelope(f"<s:Fault><s:Code><s:Value>s:{code}</s:Value><s:Subcode><s:Value>{sub}</s:Value></s:Subcode>"
-                    f"</s:Code><s:Reason><s:Text xml:lang=\"en\">{reason}</s:Text></s:Reason></s:Fault>")
+                    f"</s:Code><s:Reason><s:Text xml:lang=\"en\">{_xml(reason)}</s:Text></s:Reason></s:Fault>")
 
 
 # MARK: - Server
@@ -475,7 +477,7 @@ class OnvifServer:
 
     # MARK: - Requests
 
-    def handle(self, path: str, body: bytes, http_auth: str, local_ip: str) -> tuple[int, str]:
+    def handle(self, path: str, body: bytes, http_auth: str, local_ip: str, client_ip: str = "") -> tuple[int, str]:
         if b"<!DOCTYPE" in body or b"<!ENTITY" in body:
             return 400, fault("Sender", "DTDs are not accepted", "ter:InvalidArgVal")
         try:
@@ -494,11 +496,11 @@ class OnvifServer:
                 return (401 if ws is None else 400), fault("Sender", "Sender not Authorized", "ter:NotAuthorized")
         base = f"http://{local_ip}:{self.port}"
         try:
-            return 200, envelope(self._dispatch(ns, op, req, path, base, local_ip))
+            return 200, envelope(self._dispatch(ns, op, req, path, base, local_ip, client_ip))
         except _Fault as f:
             return 400, fault("Sender", f.args[0], f.args[1] if len(f.args) > 1 else "ter:InvalidArgVal")
 
-    def _dispatch(self, ns: str, op: str, req: ET.Element, path: str, base: str, ip: str) -> str:
+    def _dispatch(self, ns: str, op: str, req: ET.Element, path: str, base: str, ip: str, client: str = "") -> str:
         if op in IGNORED_SETS and op != "SetSynchronizationPoint":
             pfx = {NS["tds"]: "tds", NS["trt"]: "trt"}.get(ns, "tds")
             return f"<{pfx}:{op}Response/>"
@@ -506,7 +508,7 @@ class OnvifServer:
         if fn is None:
             log.info("ONVIF: %s not supported", op)
             raise _Fault(f"{op} is not supported", "ter:ActionNotSupported")
-        return fn(req=req, ns=ns, path=path, base=base, ip=ip)
+        return fn(req=req, ns=ns, path=path, base=base, ip=ip, client=client)
 
     # Device
 
@@ -740,10 +742,13 @@ class OnvifServer:
                 f"<wsnt:CurrentTime>{utc(now)}</wsnt:CurrentTime><wsnt:TerminationTime>{utc(s.expires)}</wsnt:TerminationTime>"
                 "</tev:CreatePullPointSubscriptionResponse>")
 
-    def op_Subscribe(self, req, base, **_) -> str:
+    def op_Subscribe(self, req, base, client="", **_) -> str:
         consumer = (req.findtext("wsnt:ConsumerReference/wsa:Address", "", NS) or "").strip()
         if not consumer.lower().startswith("http://"):
             raise _Fault("ConsumerReference must be an http:// address", "ter:InvalidArgVal")
+        if not consumer_allowed(consumer, client):
+            log.warning("ONVIF: push subscription to %s from %s refused", consumer, client or "?")
+            raise _Fault("ConsumerReference must be the subscriber's own LAN address", "ter:InvalidArgVal")
         now = time.time()
         s = self.events.subscribe(parse_termination(req.findtext("wsnt:InitialTerminationTime", "", NS), now), consumer)
         log.info("ONVIF push subscription %s", s.id[:8])
@@ -754,7 +759,8 @@ class OnvifServer:
 
     def _sub(self, path: str) -> Subscription:
         sid = path.rstrip("/").rsplit("/", 1)[-1]
-        s = self.events.subs.get(sid) if "/subscription/" in path else None
+        with self.events.cond:
+            s = self.events.subs.get(sid) if "/subscription/" in path else None
         if s is None:
             raise _Fault("No such subscription", "ter:InvalidArgVal")
         return s
@@ -763,8 +769,13 @@ class OnvifServer:
         s = self._sub(path)
         wait = parse_duration(req.findtext("tev:Timeout", "", NS))
         wait = 10.0 if wait is None else wait
-        limit = int((req.findtext("tev:MessageLimit", "10", NS) or "10").strip() or 10)
-        s.expires = max(s.expires, time.time() + DEFAULT_TERMINATION)  # a pulling DVR is alive
+        try:
+            limit = int((req.findtext("tev:MessageLimit", "10", NS) or "10").strip() or 10)
+        except ValueError:
+            raise _Fault("MessageLimit must be a whole number", "ter:InvalidArgVal") from None
+        limit = min(max(limit, 1), MAX_MESSAGE_LIMIT)
+        with self.events.cond:
+            s.expires = max(s.expires, time.time() + DEFAULT_TERMINATION)  # a pulling DVR is alive
         msgs = self.events.pull(s.id, min(wait, MAX_PULL_WAIT), limit)
         if msgs is None:
             raise _Fault("No such subscription", "ter:InvalidArgVal")
@@ -775,7 +786,9 @@ class OnvifServer:
     def op_Renew(self, req, path, **_) -> str:
         s = self._sub(path)
         now = time.time()
-        s.expires = parse_termination(req.findtext("wsnt:TerminationTime", "", NS), now)
+        expires = parse_termination(req.findtext("wsnt:TerminationTime", "", NS), now)
+        with self.events.cond:
+            s.expires = expires
         return (f"<wsnt:RenewResponse><wsnt:TerminationTime>{utc(s.expires)}</wsnt:TerminationTime>"
                 f"<wsnt:CurrentTime>{utc(now)}</wsnt:CurrentTime></wsnt:RenewResponse>")
 
@@ -795,6 +808,19 @@ class OnvifServer:
 
 class _Fault(Exception):
     pass
+
+
+def consumer_allowed(url: str, client: str) -> bool:
+    """Push alarms only to the subscriber itself, or to another real LAN address (some DVRs announce another
+    interface's address): never to loopback, unspecified, multicast or link-local addresses, nor to names."""
+    host = urllib.parse.urlsplit(url).hostname or ""
+    if client and host == client:
+        return True
+    try:
+        a = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return not (a.is_loopback or a.is_unspecified or a.is_multicast or a.is_link_local or a.is_reserved)
 
 
 def _xml(s: str) -> str:
@@ -824,7 +850,14 @@ class _Handler(BaseHTTPRequestHandler):
         return [("WWW-Authenticate", f'Digest realm="{REALM}", nonce="{o._nonce}", qop="auth"')]
 
     def do_POST(self) -> None:
-        n = int(self.headers.get("Content-Length") or 0)
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = -1
+        if n < 0:
+            self._send(400, b"", "text/plain")
+            self.close_connection = True
+            return
         if n > MAX_BODY:
             self._send(413, b"", "text/plain")
             self.close_connection = True
@@ -838,7 +871,7 @@ class _Handler(BaseHTTPRequestHandler):
             log.info("ONVIF: first request from %s (%s %s)", ip, op, self.path)
         try:
             code, text = self.onvif.handle(self.path, body, self.headers.get("Authorization", ""),
-                                           self.connection.getsockname()[0])
+                                           self.connection.getsockname()[0], ip)
         except Exception:  # noqa: BLE001  a bug must not look like a network problem to the DVR
             log.exception("ONVIF: %s from %s failed", op, ip)
             code, text = 500, fault("Receiver", "Internal error", "ter:Action")
