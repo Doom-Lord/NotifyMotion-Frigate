@@ -489,6 +489,8 @@ class SettingsWindow(Adw.Window):
         st.add(state)
         self.switch(st, "Draw the zone and the line on the DVR's picture", ["dvr", "overlay"],
                     subtitle="Frigate draws the boxes around people and vehicles; the shapes blink on an alarm")
+        self.switch(st, "Restart the picture if it freezes", ["dvr", "watchdog"],
+                    subtitle="Checks the picture every 30 s while a DVR watches; restarts Frigate's stream if stuck")
         pic = Adw.ActionRow(title="Picture sent to the DVR",
                             subtitle=f"rtsp://{ip}:{d['rtsp_port']}/{d['stream']}", subtitle_selectable=True)
         st.add(pic)

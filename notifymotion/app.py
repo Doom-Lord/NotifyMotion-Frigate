@@ -20,6 +20,7 @@ from .audio import NAMES, SoundPlayer
 from .config import Config, SoundCfg, pick_camera
 from .mqtt import Subscriber
 from .dvr_overlay import DvrOverlay
+from .dvr_watchdog import DvrWatchdog
 from .geometry import parse_coords
 from .onvif import OnvifServer, StreamInfo, lan_address
 from .rules import Rules, Trigger
@@ -79,6 +80,8 @@ def dvr_warning(st: dict, up_seconds: float) -> str | None:
         return text[:1].upper() + text[1:]
     if st.get("subscribers", 0) == 0 and up_seconds >= DVR_SUBSCRIBE_GRACE:
         return "No DVR is subscribed to the alarm: check the DVR's camera settings and its IP address"
+    if st.get("picture_warning"):
+        return st["picture_warning"]
     if st.get("overlay") and st.get("overlay_error"):
         return f"DVR picture overlay: {st['overlay_error']}"
     return None
@@ -109,6 +112,7 @@ class App:
         self.onvif: OnvifServer | None = None
         self.dvr_error: str | None = None
         self.overlay: DvrOverlay | None = None
+        self.watchdog: DvrWatchdog | None = None
         self.mqtt = Subscriber(cfg.frigate.mqtt_host, cfg.frigate.mqtt_port, [f"{p}/events", f"{p}/available"],
                                self.on_message, None, cfg.frigate.mqtt_username, cfg.frigate.mqtt_password)
 
@@ -203,6 +207,8 @@ class App:
             self.onvif.stop()
         if self.overlay:
             self.overlay.stop()
+        if self.watchdog:
+            self.watchdog.stop()
         self.player.close()
 
     def _loop(self) -> None:
@@ -301,6 +307,8 @@ class App:
             return
         self.overlay = DvrOverlay(self)
         self.overlay.start()
+        self.watchdog = DvrWatchdog(self)
+        self.watchdog.start()
         stream = StreamInfo(rtsp_port=d.rtsp_port, rtsp_path="/" + d.stream)
         srv = OnvifServer(d.port, d.username, d.password, stream, self._dvr_snapshot, name="NotifyMotion")
         try:
@@ -522,7 +530,8 @@ class App:
         d = self.cfg.dvr
         out = {"enabled": d.enabled, "running": self.onvif is not None, "error": self.dvr_error,
                "overlay": d.overlay, "overlay_error": self.overlay.error if self.overlay else None,
-               "send_zone": d.send_zone, "send_line": d.send_line, "subscribers": 0, "alarm": False, "problems": []}
+               "send_zone": d.send_zone, "send_line": d.send_line, "subscribers": 0, "alarm": False, "problems": [],
+               "picture_warning": self.watchdog.warning() if self.watchdog and d.watchdog else None}
         if self.onvif:
             ev = self.onvif.events
             with ev.cond:

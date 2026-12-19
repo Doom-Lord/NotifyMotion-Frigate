@@ -129,6 +129,8 @@ class DvrCfg:
     when_disarmed: bool = True        # send even when NotifyMotion is disarmed (the DVR has its own arming)
     overlay: bool = True              # draw the zone and the line on the DVR's picture (Frigate draws the boxes)
     overlay_file: str = "~/frigate/config/notifymotion/dvr_overlay.png"   # /config/... inside Frigate
+    watchdog: bool = True             # restart the stream when its picture freezes (needs docker access)
+    frigate_container: str = "frigate"   # Frigate's docker container (the watchdog runs ffmpeg in it)
 
 
 @dataclass
@@ -291,6 +293,9 @@ def _parse(raw: dict) -> Config:
         when_disarmed=_take(v, "when_disarmed", d.when_disarmed, "dvr"),
         overlay=_take(v, "overlay", d.overlay, "dvr"),
         overlay_file=_take(v, "overlay_file", d.overlay_file, "dvr", lambda x: x.endswith(".png")),
+        watchdog=_take(v, "watchdog", d.watchdog, "dvr"),
+        frigate_container=_take(v, "frigate_container", d.frigate_container, "dvr",
+                                lambda x: bool(re.fullmatch(r"[\w.-]+", x))),
     )
     return c
 
@@ -464,4 +469,6 @@ send_line = true
 when_disarmed = true
 overlay = true          # zone + line on the DVR's picture (Frigate draws the boxes)
 overlay_file = "~/frigate/config/notifymotion/dvr_overlay.png"
+watchdog = true         # restart the stream if its picture freezes (runs ffmpeg in Frigate's container)
+frigate_container = "frigate"
 """
