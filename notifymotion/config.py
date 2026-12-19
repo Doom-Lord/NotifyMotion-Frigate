@@ -9,10 +9,20 @@ import os
 import re
 import secrets
 import tomllib
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 log = logging.getLogger("notifymotion.config")
+_warnings: ContextVar[list[str] | None] = ContextVar("config_warnings", default=None)
+
+
+def _warn(text: str) -> None:
+    """Log a config problem, and hand it to the parse() under way in this thread when it collects them."""
+    log.warning("config: %s", text)
+    got = _warnings.get()
+    if got is not None:
+        got.append(text)
 
 VEHICLES = frozenset({"car", "motorcycle", "bus", "truck"})
 MODES = ("once", "twice", "loop")
@@ -163,7 +173,7 @@ def _take(table: dict, key: str, default, where: str, check=None):
     if ok and check is not None:
         ok = check(v)
     if not ok:
-        log.warning("config: %s.%s = %r is not valid, using %r", where, key, v, default)
+        _warn(f"{where}.{key} = {v!r} is not valid, using {default!r}")
         return default
     return float(v) if want is float else v
 
@@ -188,7 +198,16 @@ def _section(raw: dict, name: str) -> dict:
     return t if isinstance(t, dict) else {}
 
 
-def parse(raw: dict) -> Config:
+def parse(raw: dict, warnings: list[str] | None = None) -> Config:
+    """Settings from a TOML / JSON table; every problem is logged and, when given, added to `warnings`."""
+    token = _warnings.set(warnings)
+    try:
+        return _parse(raw)
+    finally:
+        _warnings.reset(token)
+
+
+def _parse(raw: dict) -> Config:
     c = Config()
     f, d = _section(raw, "frigate"), c.frigate
     c.frigate = FrigateCfg(
@@ -237,7 +256,7 @@ def parse(raw: dict) -> Config:
     )
     c.line.points = [float(x) for x in c.line.points]
     if c.line.zone_a == c.line.zone_b:
-        log.warning("config: line.zone_a and line.zone_b are the same zone: the line is off")
+        _warn("line.zone_a and line.zone_b are the same zone: the line is off")
         c.line.enabled = False
     w, d = _section(raw, "web"), c.web
     c.web = WebCfg(

@@ -69,6 +69,20 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(c.zone.rearm_after_empty_seconds, 5.0)
         self.assertEqual(parse({"zone": {"cooldown_seconds": 12}}).zone.cooldown_seconds, 12.0)
 
+    def test_warnings_are_returned_to_their_own_caller_only(self):
+        mine, theirs = [], []
+        t = threading.Thread(target=lambda: parse({"schedule": {"arm_at": "99:99"}}, theirs))
+        t.start()
+        parse({"zone": {"cooldown_seconds": "x"}, "line": {"zone_a": "s", "zone_b": "s"}}, mine)
+        t.join()
+        self.assertEqual(len(mine), 2)
+        self.assertTrue(mine[0].startswith("zone.cooldown_seconds = 'x' is not valid"))
+        self.assertIn("same zone", mine[1])
+        self.assertEqual(len(theirs), 1)
+        self.assertIn("arm_at", theirs[0])
+        parse({"zone": {"cooldown_seconds": "x"}})      # nobody collecting: only logged
+        self.assertEqual(len(mine), 2)
+
 
 class AudioTests(unittest.TestCase):
     SINKS = [{"name": "alsa_output.pci-0000_00_1f.3.analog-stereo", "description": "Built-in Audio Analog Stereo"},
@@ -103,6 +117,16 @@ class MqttTests(unittest.TestCase):
         self.assertEqual((topic, payload, pid), ("frigate/events", b"{}", None))
         self.assertTrue(mqtt.topic_matches("frigate/#", "frigate/events"))
         self.assertFalse(mqtt.topic_matches("frigate/+", "frigate/a/b"))
+
+    def test_oversized_packet_is_refused(self):
+        sub = mqtt.Subscriber("127.0.0.1", 1, ["frigate/events"], lambda t, p: None)
+        a, b = socket.socketpair()
+        with a, b:
+            a.sendall(b"\x30" + mqtt.varint(mqtt.MAX_PACKET + 1))     # a PUBLISH claiming just over the cap
+            with self.assertRaises(mqtt.ProtocolError):
+                sub._read_packet(b)
+            a.sendall(mqtt.packet(0x30, b"ok"))
+            self.assertEqual(sub._read_packet(b), (0x30, b"ok"))
 
     def test_against_a_fake_broker(self):
         srv = socket.socket()

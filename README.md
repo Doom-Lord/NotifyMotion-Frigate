@@ -18,6 +18,7 @@ SecuritySpy.
 - [Alarm rules](#alarm-rules)
 - [The DVR channel](#the-dvr-channel)
 - [Configuration](#configuration)
+- [Security](#security)
 - [Troubleshooting](#troubleshooting)
 - [Development](#development)
 - [License](#license)
@@ -226,6 +227,19 @@ only). You can edit it by hand, then `systemctl --user restart notifymotion`. Se
 | `~/.local/share/notifymotion/app` | the installed app |
 | `~/.config/systemd/user/notifymotion.service` | the service |
 | `~/frigate/config/notifymotion/dvr_overlay.png` | the DVR overlay (written by the service) |
+
+## Security
+NotifyMotion is made for a trusted home network. **Never forward its ports (8080, 8090, 8554) to the internet**:
+use a VPN (e.g. WireGuard or Tailscale) to reach the phone page from outside.
+
+- The phone page / API (8090) uses HTTP Basic auth over plain HTTP: anyone who can watch your Wi-Fi traffic can
+  read the password. A wrong password waits 1 s before answering.
+- The DVR channel (8080) speaks ONVIF over plain HTTP with WS-Security / HTTP Digest logins, as DVRs expect; it
+  sends alarms only to the subscribing DVR's own address or another LAN IP (not to loopback, link-local or host
+  names).
+- The RTSP picture (8554) is served by Frigate's go2rtc, with no password by default: anyone on your network can
+  watch it.
+- `config.toml` holds these passwords and is saved readable by you only (`0600`).
 
 ## Troubleshooting
 | Problem | Check |

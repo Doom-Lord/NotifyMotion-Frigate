@@ -178,18 +178,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _save_config(self, body: dict) -> None:
         warnings: list[str] = []
-
-        class Collect(logging.Handler):
-            def emit(self, record):
-                warnings.append(record.getMessage().removeprefix("config: "))
-
-        h = Collect(logging.WARNING)
-        clog = logging.getLogger("notifymotion.config")
-        clog.addHandler(h)
-        try:
-            new = parse(body)
-        finally:
-            clog.removeHandler(h)
+        new = parse(body, warnings)
         if new.web.enabled and not new.web.password:
             self._json({"error": "The control page needs a password."}, 400)
             return

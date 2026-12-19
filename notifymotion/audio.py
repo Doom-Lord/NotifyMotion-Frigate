@@ -172,9 +172,9 @@ class SoundPlayer:
     def _watch(self) -> None:
         while not self._stop.wait(POLL):
             sinks = list_sinks()
-            if [s["name"] for s in sinks] != [s["name"] for s in self.sinks]:
-                before = {s["name"] for s in self.sinks}
-                after = {s["name"] for s in sinks}
+            before = {s["name"] for s in self.sinks}
+            after = {s["name"] for s in sinks}
+            if after != before:                  # PipeWire may list the same outputs in another order
                 for s in sinks:
                     if s["name"] not in before:
                         log.info("audio output connected: %s", s["description"] or s["name"])

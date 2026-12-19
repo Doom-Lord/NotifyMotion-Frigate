@@ -14,6 +14,9 @@ import time
 log = logging.getLogger("notifymotion.mqtt")
 
 
+MAX_PACKET = 1024 * 1024   # Frigate's event messages are a few kB; MQTT itself allows 256 MB
+
+
 class ProtocolError(Exception):
     pass
 
@@ -132,6 +135,8 @@ class Subscriber(threading.Thread):
             mult *= 128
         else:
             raise ProtocolError("bad packet length")
+        if length > MAX_PACKET:
+            raise ProtocolError(f"a {length}-byte packet is too big (more than {MAX_PACKET})")
         return first, self._recv_exact(sock, length)
 
     def _session(self) -> None:
