@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The main window: live picture with the zone and line, Arm / Stop / Mute in the header bar, problems as a banner,
+"""The main window: live picture with the alarm zone, Arm / Stop / Mute in the header bar, problems as a banner,
 the drawing bar, and a status line (Frigate, alarm link, speaker, detector, last alarm)."""
 from __future__ import annotations
 
@@ -20,7 +20,6 @@ FRAME_EVERY_MS = 250
 STATUS_EVERY_MS = 1000
 STATS_EVERY_S = 5
 FRIGATE_CONFIG_EVERY_S = 60
-DIRECTION_TEXT = {"a_to_b": "A → B", "b_to_a": "B → A"}
 RESULT_TEXT = {"played": "rang", "disarmed": "silent: disarmed", "muted": "silent: muted",
                "already playing": "already ringing", "another zone is playing": "another alarm ringing"}
 
@@ -56,8 +55,8 @@ def when(iso: str) -> str:
 def event_text(e: dict, zone_name: str = "") -> str:
     if e.get("source") == "camera":
         return f"camera {e.get('result', '')}"
-    if e.get("source") == "line":
-        return f"{e.get('label', '')} crossed {DIRECTION_TEXT.get(e.get('direction') or '', 'the line')}"
+    if e.get("source") == "line":                   # from before the line was removed (1.2)
+        return f"{e.get('label', '')} crossed the line"
     return f"{e.get('label', '')} in {zone_name or 'the zone'}"
 
 
@@ -102,7 +101,6 @@ class MainWindow(Adw.ApplicationWindow):
         menu = Gio.Menu()
         s1 = Gio.Menu()
         s1.append("Draw Zone…", "app.draw-zone")
-        s1.append("Draw Line…", "app.draw-line")
         menu.append_section(None, s1)
         s2 = Gio.Menu()
         s2.append("Alarm Library", "app.library")
@@ -146,20 +144,6 @@ class MainWindow(Adw.ApplicationWindow):
         self.zone_name = Gtk.Entry(placeholder_text="Frigate zone name", width_chars=14,
                                    tooltip_text="The zone's name in Frigate")
         bar.pack_start(self.zone_name)
-        self.dir_group = Adw.ToggleGroup()
-        for name, label in (("both", "Both ways"), ("a_to_b", "A → B"), ("b_to_a", "B → A")):
-            self.dir_group.add(Adw.Toggle(name=name, label=label))
-        self.dir_group.connect("notify::active-name", lambda *_: self._line_props_changed())
-        bar.pack_start(self.dir_group)
-        self.strip = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0.01, 0.12, 0.005)
-        self.strip.set_size_request(140, -1)
-        self.strip.set_draw_value(False)
-        self.strip.set_tooltip_text("Strip width")
-        self.strip.connect("value-changed", lambda *_: self._line_props_changed())
-        self.strip_box = Gtk.Box(spacing=6)
-        self.strip_box.append(Gtk.Label(label="Width", css_classes=["dim-label"]))
-        self.strip_box.append(self.strip)
-        bar.pack_start(self.strip_box)
         self.save_btn = Gtk.Button(label="Save", css_classes=["suggested-action"])
         self.save_btn.connect("clicked", lambda *_: self.save_drawing())
         bar.pack_end(self.save_btn)
@@ -260,13 +244,8 @@ class MainWindow(Adw.ApplicationWindow):
     def _apply_overlays(self) -> None:
         if not self.cfg or not self.camera:
             return
-        z, ln = self.cfg["zone"], self.cfg["line"]
-        watched = self.watches_camera()
-        pts = ln.get("points") or []
-        line_pts = [(pts[0], pts[1]), (pts[2], pts[3])] if len(pts) == 4 and watched else []
-        self.live.set_overlays(self.camera_zones(), z["name"], z["enabled"] and watched,
-                               (ln["zone_a"], ln["zone_b"]), line_pts, ln.get("strip", 0.04),
-                               ln["enabled"] and watched, ln["direction"])
+        z = self.cfg["zone"]
+        self.live.set_overlays(self.camera_zones(), z["name"], z["enabled"] and self.watches_camera())
 
     # MARK: polling
 
@@ -396,9 +375,6 @@ class MainWindow(Adw.ApplicationWindow):
         elif self.cfg and self.frigate_cfg and self.cfg["zone"]["enabled"] and self.cfg["zone"]["name"] not in zones:
             text, button, action = (f"Frigate has no zone “{self.cfg['zone']['name']}” on camera {alarm_cam}: the zone "
                                     f"can't ring."), "Choose Zone", "settings-detection"
-        elif self.cfg and self.frigate_cfg and self.cfg["line"]["enabled"] and \
-                not {self.cfg["line"]["zone_a"], self.cfg["line"]["zone_b"]} <= set(zones):
-            text, button, action = "The crossing line isn't drawn yet: it can't ring.", "Draw Line", "draw-line"
         self._banner_action = action
         if text:
             self.banner.set_title(text)
@@ -413,12 +389,10 @@ class MainWindow(Adw.ApplicationWindow):
             self.app.open_settings("alarm")
         elif a == "settings-detection":
             self.app.open_settings("detection")
-        elif a == "draw-line":
-            self.start_drawing("line")
 
     # MARK: drawing
 
-    def start_drawing(self, kind: str) -> None:
+    def start_drawing(self, kind: str = "zone") -> None:
         if not self.cfg or not self.camera:
             self.toast("Still connecting: try again in a moment")
             return
@@ -426,35 +400,17 @@ class MainWindow(Adw.ApplicationWindow):
             self.toast(f"Alarms only watch {self.cfg['frigate']['camera']}: switch to it, or change "
                        f"Settings → Camera")
             return
-        zones = self.camera_zones()
-        if kind == "zone":
-            name = self.cfg["zone"]["name"]
-            self.zone_name.set_text(name)
-            pts = zones.get(name, [])
-            self.edit_hint.set_label("Click to add points, drag to move, right-click a point to remove it.")
-        else:
-            p = self.cfg["line"].get("points") or []
-            pts = [(p[0], p[1]), (p[2], p[3])] if len(p) == 4 else []
-            self.strip.set_value(self.cfg["line"].get("strip", 0.04))
-            self.dir_group.set_active_name(self.cfg["line"]["direction"])
-            self.edit_hint.set_label("Click the line's two ends. Walking from A into B is a crossing A → B.")
-        self.zone_name.set_visible(kind == "zone")
-        self.dir_group.set_visible(kind == "line")
-        self.strip_box.set_visible(kind == "line")
+        name = self.cfg["zone"]["name"]
+        self.zone_name.set_text(name)
+        pts = self.camera_zones().get(name, [])
+        self.edit_hint.set_label("Click to add points, drag to move, right-click a point to remove it.")
         self.live.begin(kind, pts)
         self.edit_bar.set_reveal_child(True)
         self.banner.set_revealed(False)
 
-    def _line_props_changed(self) -> None:
-        if self.live.mode == "line":
-            self.live.line_strip = self.strip.get_value()
-            self.live.direction = self.dir_group.get_active_name() or "both"
-            self.live.area.queue_draw()
-
     def _edit_changed(self) -> None:
         n = len(self.live.edit)
-        ok = (self.live.mode == "zone" and n >= 3) or (self.live.mode == "line" and n == 2)
-        self.save_btn.set_sensitive(ok)
+        self.save_btn.set_sensitive(self.live.mode == "zone" and n >= 3)
 
     def cancel_drawing(self) -> None:
         self.live.end()
@@ -467,25 +423,12 @@ class MainWindow(Adw.ApplicationWindow):
         if not kind or not self.cfg or not cam:
             return
         cfg = copy.deepcopy(self.cfg)
-        if kind == "zone":
-            name = self.zone_name.get_text().strip()
-            if not name or not all(ch.isalnum() or ch in "_-" for ch in name):
-                self.toast("Zone name: letters, digits, _ or - only")
-                return
-            if name in (cfg["line"]["zone_a"], cfg["line"]["zone_b"]):
-                self.toast("That name is used by the crossing line")
-                return
-            zones = {name: {"coordinates": coords_str(pts), "objects": frigate_objects(cfg["zone"]["objects"])}}
-            cfg["zone"]["name"], cfg["zone"]["enabled"] = name, True
-        else:
-            from .geometry import line_strips
-            strip = round(self.strip.get_value(), 3)
-            a, b = line_strips(pts[0], pts[1], strip, self.live.aspect)
-            objs = frigate_objects(cfg["line"]["objects"])
-            zones = {cfg["line"]["zone_a"]: {"coordinates": coords_str(a), "objects": objs},
-                     cfg["line"]["zone_b"]: {"coordinates": coords_str(b), "objects": objs}}
-            cfg["line"].update(points=[round(v, 4) for p in pts for v in p], strip=strip, enabled=True,
-                               direction=self.dir_group.get_active_name() or "both")
+        name = self.zone_name.get_text().strip()
+        if not name or not all(ch.isalnum() or ch in "_-" for ch in name):
+            self.toast("Zone name: letters, digits, _ or - only")
+            return
+        zones = {name: {"coordinates": coords_str(pts), "objects": frigate_objects(cfg["zone"]["objects"])}}
+        cfg["zone"]["name"], cfg["zone"]["enabled"] = name, True
         self.save_btn.set_sensitive(False)
 
         def write():
@@ -512,7 +455,7 @@ class MainWindow(Adw.ApplicationWindow):
         def done(r):
             self.live.end()
             self.edit_bar.set_reveal_child(False)
-            self.toast(("Zone" if kind == "zone" else "Line") + " saved to Frigate")
+            self.toast("Zone saved to Frigate")
             self.app.config_changed()
             self.reload_frigate()
 

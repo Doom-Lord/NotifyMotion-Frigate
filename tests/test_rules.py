@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import unittest
 
-from notifymotion.config import LineCfg, ZoneCfg
+from notifymotion.config import ZoneCfg
 from notifymotion.rules import Rules
 
 
@@ -12,8 +12,8 @@ def ev(kind, eid, zones=(), entered=None, label="person", score=0.8, fp=False, s
         "false_positive": fp, "stationary": stationary}}
 
 
-def rules(zone=None, line=None, camera="hikvision"):
-    return Rules(zone or ZoneCfg(), line or LineCfg(enabled=False), camera)
+def rules(zone=None, camera="hikvision"):
+    return Rules(zone or ZoneCfg(), camera)
 
 
 class ZoneTests(unittest.TestCase):
@@ -137,72 +137,17 @@ class ZoneRuleTests(unittest.TestCase):
         self.assertEqual(r.handle(m, 0), [])
 
 
-class LineTests(unittest.TestCase):
-    def line(self, **kw):
-        return rules(ZoneCfg(enabled=False), LineCfg(**kw))
-
-    def test_a_then_b(self):
-        r = self.line()
-        self.assertEqual(r.handle(ev("new", "a", ["line_a"]), 0), [])
-        t = r.handle(ev("update", "a", ["line_b"], entered=["line_a", "line_b"]), 1)
-        self.assertEqual([(x.source, x.direction) for x in t], [("line", "a_to_b")])
-
-    def test_direction_filter(self):
-        r = self.line(direction="a_to_b")
-        r.handle(ev("new", "a", ["line_b"]), 0)
-        self.assertEqual(r.handle(ev("update", "a", ["line_a"], entered=["line_b", "line_a"]), 1), [])
-        self.assertEqual(r.handle(ev("update", "a", ["line_b"], entered=["line_b", "line_a"]), 2)[0].direction,
-                         "a_to_b")
-
-    def test_zone_passed_between_updates_is_caught_by_entered_zones(self):
-        r = self.line()
-        r.handle(ev("new", "a", []), 0)
-        t = r.handle(ev("update", "a", ["line_b"], entered=["line_a", "line_b"]), 1)
-        self.assertEqual(t[0].direction, "a_to_b")
-
-    def test_both_zones_overlapping(self):
-        r = self.line()
-        r.handle(ev("new", "a", ["line_a"]), 0)
-        r.handle(ev("update", "a", ["line_a", "line_b"], entered=["line_a", "line_b"]), 1)
-        self.assertEqual(r.handle(ev("update", "a", ["line_b"], entered=["line_a", "line_b"]), 2), [])
-
-    def test_two_people_crossing_together_both_count(self):
-        r = self.line(cooldown_seconds=0)
-        r.handle(ev("new", "a", ["line_a"]), 0)
-        r.handle(ev("new", "b", ["line_b"]), 0)
-        t1 = r.handle(ev("update", "a", ["line_b"], entered=["line_a", "line_b"]), 1)
-        t2 = r.handle(ev("update", "b", ["line_a"], entered=["line_b", "line_a"]), 1)
-        self.assertEqual((t1[0].direction, t2[0].direction), ("a_to_b", "b_to_a"))
-
-    def test_once_per_direction_and_cooldown(self):
-        r = self.line(cooldown_seconds=10)
-        r.handle(ev("new", "a", ["line_a"]), 0)
-        self.assertTrue(r.handle(ev("update", "a", ["line_b"], entered=["line_a", "line_b"]), 1))
-        self.assertEqual(r.handle(ev("update", "a", ["line_a"], entered=["line_a", "line_b"]), 3), [])  # cooldown
-        r.handle(ev("update", "a", ["line_b"], entered=["line_a", "line_b"]), 20)
-        self.assertTrue(r.handle(ev("update", "a", ["line_a"], entered=["line_a", "line_b"]), 25))     # B → A
-        r.handle(ev("update", "a", ["line_b"], entered=["line_a", "line_b"]), 40)
-        self.assertEqual(r.handle(ev("update", "a", ["line_a"], entered=["line_a", "line_b"]), 50), [])  # done
-
-    def test_end_forgets(self):
-        r = self.line()
-        r.handle(ev("new", "a", ["line_a"]), 0)
-        r.handle(ev("end", "a", ["line_a"]), 1)
-        self.assertEqual(r.handle(ev("new", "a", ["line_b"]), 2), [])
-
-
 class ReconfigureTests(unittest.TestCase):
     def test_unrelated_change_keeps_cooldowns_and_takes_new_values(self):
-        r = rules(ZoneCfg(cooldown_seconds=60, rearm_after_empty_seconds=0), LineCfg())
+        r = rules(ZoneCfg(cooldown_seconds=60, rearm_after_empty_seconds=0))
         zone = r.zone
         r.zone.set_shape([(0, 0), (1, 0), (1, 1)], 100, 100)
         self.assertTrue(r.handle(ev("new", "a", ["alarm_zone"]), 0))
         z2 = ZoneCfg(cooldown_seconds=60, rearm_after_empty_seconds=0, min_score=0.1)
         z2.sound.volume = 0.2
-        self.assertFalse(r.reconfigure(z2, LineCfg(direction="a_to_b"), "hikvision"))
+        self.assertFalse(r.reconfigure(z2, "hikvision"))
         self.assertIs(r.zone, zone)
         self.assertEqual(r.zone.cfg.min_score, 0.1)
-        self.assertEqual(r.line.cfg.direction, "a_to_b")
         self.assertEqual(len(r.zone.polygon), 3)
         self.assertEqual(r.handle(ev("new", "b", ["alarm_zone"]), 5), [])         # still cooling down
 
@@ -210,16 +155,16 @@ class ReconfigureTests(unittest.TestCase):
         r = rules(ZoneCfg(cooldown_seconds=60))
         r.zone.set_shape([(0, 0), (1, 0), (1, 1)], 100, 100)
         r.handle(ev("new", "a", ["alarm_zone"]), 0)
-        self.assertTrue(r.reconfigure(ZoneCfg(name="yard", cooldown_seconds=60), LineCfg(enabled=False), "hikvision"))
+        self.assertTrue(r.reconfigure(ZoneCfg(name="yard", cooldown_seconds=60), "hikvision"))
         self.assertEqual(r.zone.polygon, [])                                     # the old outline isn't used
         self.assertTrue(r.handle(ev("new", "b", ["yard"]), 1))
-        self.assertTrue(r.reconfigure(ZoneCfg(name="yard"), LineCfg(enabled=False), "garage"))
+        self.assertTrue(r.reconfigure(ZoneCfg(name="yard"), "garage"))
         self.assertTrue(r.handle(ev("new", "c", ["yard"], camera="garage"), 2))
 
     def test_new_objects_keep_the_outline(self):
         r = rules()
         r.zone.set_shape([(0, 0), (1, 0), (1, 1)], 100, 100)
-        self.assertFalse(r.reconfigure(ZoneCfg(objects=["person", "vehicle"]), LineCfg(enabled=False), "hikvision"))
+        self.assertFalse(r.reconfigure(ZoneCfg(objects=["person", "vehicle"]), "hikvision"))
         self.assertEqual((len(r.zone.polygon), r.zone.frame), (3, (100, 100)))
 
 

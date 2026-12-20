@@ -1,19 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Frigate's tracked-object events -> zone and line triggers. Pure (no I/O, time passed in).
+"""Frigate's tracked-object events -> zone triggers. Pure (no I/O, time passed in).
 
 Frigate does the detecting and tracking; this keeps the Mac app's alarm rules on top of it:
 - Zone: a confirmed, moving person (or vehicle) entering the zone rings, once per tracked object. A cooldown
   per kind follows; it ends early when the zone has been empty for `rearm_after_empty_seconds`. Parked
   (stationary) objects neither ring nor keep the zone "occupied".
-- Line: two thin zones A and B side by side. Entering A then B is a crossing A -> B (and B then A the other
-  way). Each tracked object rings once per direction; a cooldown per kind follows. Two people crossing
-  together each count (Frigate tracks them separately).
 People and vehicles keep separate cooldowns, as in the Mac app."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
-from .config import VEHICLES, LineCfg, ZoneCfg
+from .config import VEHICLES, ZoneCfg
 from .geometry import box_in_zone
 
 FORGET_AFTER = 3600.0   # an object Frigate never ended (restart) is forgotten after an hour without news
@@ -34,14 +31,13 @@ def score_of(obj: dict) -> float:
 
 @dataclass
 class Trigger:
-    source: str            # "zone" | "line"
+    source: str            # "zone"
     kind: str              # "person" | "vehicle" | other label
     label: str
     event_id: str
     camera: str
     score: float
     at: float
-    direction: str | None = None   # line: "a_to_b" | "b_to_a"
 
 
 @dataclass
@@ -141,83 +137,14 @@ class ZoneRule:
         return Trigger("zone", kind, label, eid, str(obj.get("camera", "")), score, now)
 
 
-@dataclass
-class _Track:
-    prev: set = field(default_factory=set)
-    entered_seen: int = 0
-    last: str | None = None
-    fired: set = field(default_factory=set)
-    last_seen: float = 0.0
-
-
-class LineRule:
-    def __init__(self, cfg: LineCfg):
-        self.cfg = cfg
-        self.tracks: dict[str, _Track] = {}
-        self.cool: dict[str, _Cooldown] = {}
-
-    def tick(self, now: float) -> None:
-        for eid in [e for e, t in self.tracks.items() if now - t.last_seen > FORGET_AFTER]:
-            del self.tracks[eid]
-
-    def handle(self, kind_msg: str, obj: dict, now: float) -> list[Trigger]:
-        eid, label = str(obj.get("id", "")), str(obj.get("label", ""))
-        if not eid or not watches(self.cfg.objects, label):
-            return []
-        if kind_msg == "end":
-            self.tracks.pop(eid, None)
-            return []
-        if obj.get("false_positive"):
-            return []
-        a, b = self.cfg.zone_a, self.cfg.zone_b
-        t = self.tracks.setdefault(eid, _Track())
-        t.last_seen = now
-        cur = {z for z in (obj.get("current_zones") or []) if z in (a, b)}
-        # Frigate's entered_zones keeps the order zones were first entered: it catches a zone passed between
-        # two updates; current_zones catches going back and forth.
-        entered = [z for z in (obj.get("entered_zones") or []) if z in (a, b)]
-        seq = entered[t.entered_seen:]
-        t.entered_seen = len(entered)
-        extra = sorted(cur - t.prev - set(seq))
-        if len(extra) == 2:            # both appeared at once: only the one we weren't in is news
-            extra = [z for z in extra if z != t.last]
-        seq += extra
-        t.prev = cur
-        out: list[Trigger] = []
-        kind = kind_of(label)
-        for z in seq:
-            if t.last is not None and z != t.last:
-                crossing = "a_to_b" if t.last == a else "b_to_a"
-                trig = self._fire(t, crossing, kind, label, eid, obj, now)
-                if trig:
-                    out.append(trig)
-            t.last = z
-        return out
-
-    def _fire(self, t: _Track, crossing: str, kind: str, label: str, eid: str, obj: dict,
-              now: float) -> Trigger | None:
-        if self.cfg.direction not in ("both", crossing) or crossing in t.fired:
-            return None
-        score = score_of(obj)
-        if score < self.cfg.min_score:
-            return None
-        st = self.cool.setdefault(kind, _Cooldown())
-        if st.active(now):
-            return None
-        t.fired.add(crossing)
-        st.until = now + self.cfg.cooldown_seconds
-        return Trigger("line", kind, label, eid, str(obj.get("camera", "")), score, now, crossing)
-
-
 class Rules:
     """Feed it every message from <prefix>/events (already parsed JSON)."""
 
-    def __init__(self, zone: ZoneCfg, line: LineCfg, camera: str = ""):
+    def __init__(self, zone: ZoneCfg, camera: str = ""):
         self.camera = camera
         self.zone = ZoneRule(zone) if zone.enabled else None
-        self.line = LineRule(line) if line.enabled else None
 
-    def reconfigure(self, zone: ZoneCfg, line: LineCfg, camera: str = "") -> bool:
+    def reconfigure(self, zone: ZoneCfg, camera: str = "") -> bool:
         """Take new settings, keeping cooldowns and tracked objects unless what they mean changed (another camera,
         zone or watched objects). → True when the zone's outline no longer applies (another camera or zone)."""
         new_cam = camera != self.camera
@@ -233,13 +160,6 @@ class Rules:
                 self.zone.set_shape(polygon, *frame)
         else:
             self.zone.cfg = zone
-        old_l = self.line.cfg if self.line else None
-        if not line.enabled:
-            self.line = None
-        elif new_cam or old_l is None or (old_l.zone_a, old_l.zone_b) != (line.zone_a, line.zone_b):
-            self.line = LineRule(line)
-        else:
-            self.line.cfg = line
         return shape_gone
 
     def handle(self, msg: dict, now: float) -> list[Trigger]:
@@ -251,17 +171,9 @@ class Rules:
             return []
         if self.camera and obj.get("camera") != self.camera:
             return []
-        out: list[Trigger] = []
-        if self.zone:
-            trig = self.zone.handle(kind_msg, obj, now)
-            if trig:
-                out.append(trig)
-        if self.line:
-            out += self.line.handle(kind_msg, obj, now)
-        return out
+        trig = self.zone.handle(kind_msg, obj, now) if self.zone else None
+        return [trig] if trig else []
 
     def tick(self, now: float) -> None:
         if self.zone:
             self.zone.tick(now)
-        if self.line:
-            self.line.tick(now)

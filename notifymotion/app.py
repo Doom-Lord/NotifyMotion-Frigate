@@ -27,7 +27,6 @@ HISTORY_MAX = 2000
 HEALTH_EVERY = 15.0
 TICK = 5.0
 ZONE_SHAPE_EVERY = 60.0
-DIRECTION_TEXT = {"a_to_b": "A → B", "b_to_a": "B → A"}
 
 
 def _write_json(path: Path, data) -> None:
@@ -63,7 +62,7 @@ class App:
         self.state_dir = state_dir
         state_dir.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
-        self.rules = Rules(cfg.zone, cfg.line, cfg.frigate.camera)
+        self.rules = Rules(cfg.zone, cfg.frigate.camera)
         self.zone_shape: tuple = ([], 0, 0)     # the alarm zone's outline (0..1) and Frigate's detect size
         self.zone_shape_error: str | None = None
         self.player = SoundPlayer(cfg.audio, state_dir / "sounds-cache")
@@ -143,11 +142,9 @@ class App:
     # MARK: running
 
     def start(self) -> None:
-        log.info("NotifyMotion %s for Frigate: camera %s, zone %s, line %s, %s", VERSION,
+        log.info("NotifyMotion %s for Frigate: camera %s, zone %s, %s", VERSION,
                  self.cfg.frigate.camera or "(all)",
                  self.cfg.zone.name if self.cfg.zone.enabled else "off",
-                 f"{self.cfg.line.zone_a}/{self.cfg.line.zone_b} ({self.cfg.line.direction})"
-                 if self.cfg.line.enabled else "off",
                  "armed" if self.armed else "disarmed")
         self.player.start()
         self.mqtt.start()
@@ -249,7 +246,7 @@ class App:
                 self._trigger(t)
 
     def _sound_for(self, source: str) -> SoundCfg:
-        return {"zone": self.cfg.zone.sound, "line": self.cfg.line.sound}.get(source, self.cfg.health.offline_sound)
+        return self.cfg.zone.sound if source == "zone" else self.cfg.health.offline_sound
 
     def _trigger(self, t: Trigger) -> None:
         now = datetime.now()
@@ -259,12 +256,11 @@ class App:
         played = bool(rang)
         if verdict == "play" and not played:
             verdict = "no speaker"
-        where = self.cfg.zone.name if t.source == "zone" else f"line {DIRECTION_TEXT.get(t.direction or '', '')}"
-        log.info("%s %s (%.0f%%) %s: %s", t.label, "entered" if t.source == "zone" else "crossed", t.score * 100,
-                 where, "alarm" if played else verdict)
+        log.info("%s entered (%.0f%%) %s: %s", t.label, t.score * 100, self.cfg.zone.name,
+                 "alarm" if played else verdict)
         entry = {"time": now.isoformat(timespec="seconds"), "source": t.source, "label": t.label,
                  "kind": t.kind, "event_id": t.event_id, "camera": t.camera, "score": round(t.score, 3),
-                 "direction": t.direction, "result": "played" if played else verdict,
+                 "result": "played" if played else verdict,
                  "speaker": " + ".join(rang) if played else None}
         self._remember(entry)
 
@@ -324,7 +320,7 @@ class App:
                    new.frigate.mqtt_password, new.frigate.topic_prefix) or old.web != new.web
         with self.lock:
             self.cfg = new
-            if self.rules.reconfigure(new.zone, new.line, new.frigate.camera):
+            if self.rules.reconfigure(new.zone, new.frigate.camera):
                 self.zone_shape = ([], 0, 0)    # another zone or camera: Frigate's feet test until it's fetched
             elif self.rules.zone:
                 self.rules.zone.set_shape(*self.zone_shape)
@@ -390,7 +386,7 @@ class App:
     def status(self) -> dict:
         with self.lock:
             now = datetime.now()
-            z, ln = self.cfg.zone, self.cfg.line
+            z = self.cfg.zone
             return {
                 "version": VERSION,
                 "started": self.started_at.isoformat(timespec="microseconds"),
@@ -407,8 +403,6 @@ class App:
                 "zone": {"enabled": z.enabled, "name": z.name, "sound": NAMES.get(z.sound.sound), "rule": z.rule,
                          "outputs": z.sound.outputs,
                          "shape_error": self.zone_shape_error if z.rule != "feet" else None},
-                "line": {"enabled": ln.enabled, "zones": [ln.zone_a, ln.zone_b], "direction": ln.direction,
-                         "sound": NAMES.get(ln.sound.sound), "outputs": ln.sound.outputs},
                 "offline_outputs": self.cfg.health.offline_sound.outputs,
                 "schedule": {"enabled": self.cfg.schedule.enabled, "arm_at": self.cfg.schedule.arm_at,
                              "disarm_at": self.cfg.schedule.disarm_at},

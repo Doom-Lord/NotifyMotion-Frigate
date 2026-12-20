@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The live picture (Frigate's latest frame with its boxes) with the alarm zone and the crossing line drawn on top,
-and the drawing mode: click to add points, drag them, right-click a point to remove it, Backspace = undo."""
+"""The live picture (Frigate's latest frame with its boxes) with the alarm zone drawn on top, and the drawing mode: click to add points, drag them, right-click a point to remove it, Backspace = undo."""
 from __future__ import annotations
 
 import math
@@ -38,13 +37,8 @@ class LiveView(Gtk.Overlay):
         self.zones: dict[str, list[Point]] = {}      # every Frigate zone of this camera
         self.alarm_zone = ""
         self.zone_on = True
-        self.line_names = ("line_a", "line_b")
-        self.line_points: list[Point] = []           # as drawn in the app (from the service config)
-        self.line_strip = 0.04
-        self.line_on = True
-        self.direction = "both"
 
-        self.mode: str | None = None                 # None | "zone" | "line"
+        self.mode: str | None = None                 # None | "zone"
         self.edit: list[Point] = []
         self.undo: list[list[Point]] = []
         self.on_edit_changed = lambda: None
@@ -83,10 +77,8 @@ class LiveView(Gtk.Overlay):
         self.set_message(text)
         self.area.queue_draw()
 
-    def set_overlays(self, zones, alarm_zone, zone_on, line_names, line_points, line_strip, line_on, direction):
+    def set_overlays(self, zones, alarm_zone, zone_on):
         self.zones, self.alarm_zone, self.zone_on = zones, alarm_zone, zone_on
-        self.line_names, self.line_points, self.line_strip = line_names, line_points, line_strip
-        self.line_on, self.direction = line_on, direction
         self.area.queue_draw()
 
     @property
@@ -142,10 +134,9 @@ class LiveView(Gtk.Overlay):
         if not self.mode:
             return
         idx = self._hit(x, y)
-        limit = 2 if self.mode == "line" else MAX_ZONE_POINTS
         self._push_undo()
         if idx is None:
-            if len(self.edit) >= limit:
+            if len(self.edit) >= MAX_ZONE_POINTS:
                 self.undo.pop()
                 self._drag_idx = None
                 return
@@ -189,14 +180,11 @@ class LiveView(Gtk.Overlay):
 
         painter = Painter(cr, (rx, ry, rw, rh))
         px = painter.px
-        label = painter.label
-        editing_line = self.mode == "line"
-        paint(painter, self.aspect, self.zones, self.alarm_zone, self.zone_on, self.line_names, self.line_points,
-              self.line_strip, self.line_on, self.direction, edit_mode=self.mode, edit=self.edit)
+        paint(painter, self.zones, self.alarm_zone, self.zone_on, edit_mode=self.mode, edit=self.edit)
 
         # handles
         if self.mode:
-            for i, p in enumerate(self.edit):
+            for p in self.edit:
                 x, y = px(p)
                 cr.arc(x, y, HANDLE, 0, 2 * math.pi)
                 cr.set_source_rgba(1, 1, 1, 1)
@@ -204,5 +192,3 @@ class LiveView(Gtk.Overlay):
                 cr.set_source_rgba(0.1, 0.1, 0.1, 1)
                 cr.set_line_width(2)
                 cr.stroke()
-                if editing_line:
-                    label(("1", "2")[i], (p[0], max(p[1] - 0.04, 0.02)), (1, 1, 1), 11)

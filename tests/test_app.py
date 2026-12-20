@@ -10,7 +10,7 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
-from nmapp.geometry import contain_rect, coords_str, line_strips, nearest, offset_from_line, parse_coords
+from nmapp.geometry import contain_rect, coords_str, nearest, parse_coords
 from notifymotion.app import App
 from notifymotion.config import Config, load, save, to_dict, write_default
 from notifymotion.web import serve
@@ -29,17 +29,6 @@ class GeometryTests(unittest.TestCase):
         self.assertEqual(parse_coords("640,360,1280,720", 1280, 720), [(0.5, 0.5), (1.0, 1.0)])
         self.assertEqual(parse_coords("bad"), [])
         self.assertEqual(coords_str([(0.25, 0.5), (0, 1)]), "0.25,0.5,0,1")
-
-    def test_strips_are_on_both_sides(self):
-        # horizontal line left → right: on screen (y down) the left side is up, so A is above, B below
-        a, b = line_strips((0.2, 0.5), (0.8, 0.5), 0.05, 16 / 9)
-        self.assertTrue(all(y <= 0.5 for _, y in a) and min(y for _, y in a) < 0.5)
-        self.assertTrue(all(y >= 0.5 for _, y in b) and max(y for _, y in b) > 0.5)
-        self.assertAlmostEqual(min(y for _, y in a), 0.45)
-        pa = offset_from_line((0.2, 0.5), (0.8, 0.5), 0.5, 0.1, 16 / 9)
-        self.assertAlmostEqual(pa[0], 0.5)
-        self.assertAlmostEqual(pa[1], 0.4)
-        self.assertEqual(line_strips((0.5, 0.5), (0.5, 0.5), 0.05, 1.0), ([], []))
 
     def test_nearest(self):
         self.assertEqual(nearest([(0.1, 0.1), (0.5, 0.5)], (0.49, 0.5), 0.05), 1)
@@ -79,7 +68,7 @@ class SettingsApiTests(unittest.TestCase):
         cfg = self.call("/api/config")
         cfg["zone"]["name"] = "outside_shop"
         cfg["zone"]["cooldown_seconds"] = 45
-        cfg["line"]["points"] = [0.1, 0.2, 0.8, 0.6]
+        cfg["line"] = {"enabled": True, "points": [0.1, 0.2, 0.8, 0.6]}   # from an old app: ignored
         cfg["schedule"]["arm_at"] = "99:99"
         r = self.call("/api/config", cfg)
         self.assertTrue(r["ok"])
@@ -90,7 +79,7 @@ class SettingsApiTests(unittest.TestCase):
         with open(self.cfg.path, "rb") as fh:
             disk = tomllib.load(fh)
         self.assertEqual(disk["zone"]["name"], "outside_shop")
-        self.assertEqual(disk["line"]["points"], [0.1, 0.2, 0.8, 0.6])
+        self.assertNotIn("line", disk)
         self.assertEqual(disk["schedule"]["arm_at"], "22:00")
         self.assertEqual(Path(self.cfg.path).stat().st_mode & 0o777, 0o600)
 

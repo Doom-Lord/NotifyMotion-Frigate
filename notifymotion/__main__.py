@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""python3 -m notifymotion [--config FILE] [--speakers] [--test zone|line|offline] [--verbose]"""
+"""python3 -m notifymotion [--config FILE] [--speakers] [--test zone|offline] [--verbose]"""
 from __future__ import annotations
 
 import argparse
@@ -18,7 +18,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="notifymotion", description="Alarm sounds for Frigate zones and lines.")
     ap.add_argument("--config", type=Path, default=config_dir() / "config.toml")
     ap.add_argument("--speakers", action="store_true", help="list the audio outputs and which one would be used")
-    ap.add_argument("--test", choices=("zone", "line", "offline"), help="play that sound once and exit")
+    ap.add_argument("--test", choices=("zone", "offline"), help="play that sound once and exit")
     ap.add_argument("--verbose", action="store_true")
     ap.add_argument("--version", action="version", version=VERSION)
     args = ap.parse_args(argv)

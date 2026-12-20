@@ -163,7 +163,7 @@ class _Playback(threading.Thread):
 
 
 class SoundPlayer:
-    """At most one alarm per key ("zone", "line", "offline", "test"), on one or both speakers."""
+    """At most one alarm per key ("zone", "offline", "test"), on one or both speakers."""
 
     def __init__(self, cfg: AudioCfg, cache_dir: Path):
         self.cfg, self.cache_dir = cfg, cache_dir

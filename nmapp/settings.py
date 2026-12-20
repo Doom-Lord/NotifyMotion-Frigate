@@ -24,7 +24,6 @@ AUTOSTART = Path(GLib.get_user_config_dir()) / "autostart"
 TRAY_DESKTOP = AUTOSTART / "notifymotion-tray.desktop"
 APP_DESKTOP = AUTOSTART / "notifymotion-app.desktop"
 MODES = [("once", "Play once"), ("twice", "Play twice"), ("loop", "Loop until Stop")]
-DIRECTIONS = [("both", "Both ways"), ("a_to_b", "A → B"), ("b_to_a", "B → A")]
 OUTPUT_TICKS = [("laptop", "Laptop"), ("usb", "UGREEN USB")]
 ZONE_RULES = [("feet", "Feet inside"), ("legs", "Legs inside"), ("any", "Any overlap")]
 PAGES = [("general", "General", "notifymotion-general-symbolic"), ("camera", "Camera", "notifymotion-camera-symbolic"),
@@ -435,7 +434,7 @@ class SettingsWindow(Adw.Window):
             APP_DESKTOP.unlink(missing_ok=True)
 
     def _page_camera(self, page):
-        g = Adw.PreferencesGroup(title="Camera", description="The Frigate camera whose zone and line ring the alarm.")
+        g = Adw.PreferencesGroup(title="Camera", description="The Frigate camera whose zone rings the alarm.")
         page.add(g)
         self.combo(g, "Alarm camera", ["frigate", "camera"],
                    [("", "All cameras")] + [(c, c) for c in self._cameras()])
@@ -453,8 +452,7 @@ class SettingsWindow(Adw.Window):
         self._sound_rows(h, ["health", "offline_sound"])
 
     def _page_detection(self, page):
-        line = self.cfg["line"]
-        zone_opts = [(z, z) for z in self._zones() if z not in (line["zone_a"], line["zone_b"])]
+        zone_opts = [(z, z) for z in self._zones()]
         z = Adw.PreferencesGroup(title="Zone", description="Rings when a person (or vehicle) walks into this Frigate "
                                                            "zone: once per person, then a cooldown.")
         page.add(z)
@@ -471,19 +469,6 @@ class SettingsWindow(Adw.Window):
                   subtitle="seconds: ends the cooldown early (0 = off)")
         self.button_row(z, "Draw the Zone on the Live Picture…", lambda: (self.app.draw("zone"), self.close()),
                         icon="notifymotion-zone-symbolic")
-
-        ln = Adw.PreferencesGroup(title="Crossing line",
-                                  description="Two thin Frigate zones side by side; walking from A into B is A → B.")
-        page.add(ln)
-        self.switch(ln, "Line alarm", ["line", "enabled"])
-        self.combo(ln, "Direction", ["line", "direction"], DIRECTIONS)
-        self.objects(ln, ["line", "objects"])
-        self.spin(ln, "Minimum score", ["line", "min_score"], 0, 100, 5, subtitle="%", scale=100)
-        self.spin(ln, "Cooldown", ["line", "cooldown_seconds"], 0, 3600, 5, subtitle="seconds")
-        self.entry(ln, "Frigate zone for side A", ["line", "zone_a"])
-        self.entry(ln, "Frigate zone for side B", ["line", "zone_b"])
-        self.button_row(ln, "Draw the Line on the Live Picture…", lambda: (self.app.draw("line"), self.close()),
-                        icon="notifymotion-line-symbolic")
 
     def _sound_rows(self, grp, path):
         sound = Adw.ComboRow(title="Sound", model=Gtk.StringList.new([NAMES[s] for s in SOUNDS]),
@@ -525,10 +510,9 @@ class SettingsWindow(Adw.Window):
         self.spin(lap, "Volume during an alarm", ["audio", "laptop_volume"], 0, 150, 5,
                   subtitle="%, unmuted, then put back as it was (0 = leave the volume alone)", as_int=True)
 
-        for key, title in (("zone", "Zone alarm"), ("line", "Line alarm")):
-            g = Adw.PreferencesGroup(title=title)
-            page.add(g)
-            self._sound_rows(g, [key, "sound"])
+        g = Adw.PreferencesGroup(title="Zone alarm")
+        page.add(g)
+        self._sound_rows(g, ["zone", "sound"])
         s = Adw.PreferencesGroup(title="Playing")
         page.add(s)
         self.spin(s, "Silent lead-in", ["audio", "lead_in_ms"], 0, 3000, 50,

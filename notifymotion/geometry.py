@@ -40,40 +40,6 @@ def clamp01(v: float) -> float:
     return min(max(float(v), 0.0), 1.0)
 
 
-def line_strips(p1: Point, p2: Point, strip: float, aspect: float) -> tuple[list[Point], list[Point]]:
-    """The crossing line p1 → p2 as two strips `strip` wide (fraction of the picture height), A on one side and
-    B on the other. Walking from A into B is a crossing A → B. aspect = picture width / height.
-    A is on the left of p1 → p2 as seen on screen (y down)."""
-    ax, ay = p1[0] * aspect, p1[1]
-    bx, by = p2[0] * aspect, p2[1]
-    dx, dy = bx - ax, by - ay
-    n = math.hypot(dx, dy)
-    if n < 1e-9:
-        return [], []
-    nx, ny = dy / n * strip, -dx / n * strip       # left normal on screen (y grows downwards)
-
-    def poly(sign: float) -> list[Point]:
-        pts = [(ax, ay), (bx, by), (bx + sign * nx, by + sign * ny), (ax + sign * nx, ay + sign * ny)]
-        return [(clamp01(x / aspect), clamp01(y)) for x, y in pts]
-    return poly(1.0), poly(-1.0)
-
-
-def offset_from_line(p1: Point, p2: Point, t: float, dist: float, aspect: float) -> Point:
-    """The point `t` of the way along p1 → p2, moved `dist` (fraction of the picture height) to the A side
-    (negative = B side)."""
-    ax, ay, bx, by = p1[0] * aspect, p1[1], p2[0] * aspect, p2[1]
-    dx, dy = bx - ax, by - ay
-    n = math.hypot(dx, dy) or 1.0
-    x, y = ax + dx * t + dy / n * dist, ay + dy * t - dx / n * dist
-    return clamp01(x / aspect), clamp01(y)
-
-
-def side_label_points(p1: Point, p2: Point, strip: float, aspect: float) -> tuple[Point, Point]:
-    """Where to write "A" and "B": a fifth of the way along the line, just outside each strip."""
-    d = strip + 0.03
-    return offset_from_line(p1, p2, 0.2, d, aspect), offset_from_line(p1, p2, 0.2, -d, aspect)
-
-
 def nearest(points: list[Point], pos: Point, max_dist: float, aspect: float = 1.0) -> int | None:
     best, idx = max_dist, None
     for i, (x, y) in enumerate(points):

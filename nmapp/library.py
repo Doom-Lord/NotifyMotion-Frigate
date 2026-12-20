@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The alarm library: every alarm the service saw (rang or silent), with Frigate's pictures, filtered by day,
-zone / line / camera, people / vehicles and result; a large view with ← / → and a link to the event in Frigate."""
+zone / camera, people / vehicles and result; a large view with ← / → and a link to the event in Frigate."""
 from __future__ import annotations
 
 import urllib.parse
@@ -16,7 +16,7 @@ from .client import run_async  # noqa: E402
 from .window import RESULT_TEXT, event_text  # noqa: E402
 
 PAGE = 120
-WHAT = [("all", "Zone and line"), ("zone", "Zone"), ("line", "Line"), ("camera", "Camera offline")]
+WHAT = [("all", "Zone alarms"), ("camera", "Camera offline")]
 WHO = [("all", "People and vehicles"), ("person", "People"), ("vehicle", "Vehicles")]
 RESULT = [("all", "Rang or silent"), ("played", "Rang"), ("silent", "Silent")]
 
@@ -81,8 +81,8 @@ class LibraryWindow(Adw.Window):
         box.append(self.more)
         scroll = Gtk.ScrolledWindow(child=box, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.empty = Adw.StatusPage(icon_name="notifymotion-gallery-symbolic", title="No alarms yet",
-                                    description="Alarms appear here when someone walks into the zone or crosses the "
-                                                "line, also while disarmed or muted.")
+                                    description="Alarms appear here when someone walks into the zone, also while "
+                                                "disarmed or muted.")
         self.body = Gtk.Stack()
         self.body.add_named(scroll, "grid")
         self.body.add_named(self.empty, "empty")

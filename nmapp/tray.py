@@ -28,7 +28,6 @@ from . import APP_ID  # noqa: E402
 from .client import Api, run_async  # noqa: E402
 
 APP_DIR = Path(__file__).resolve().parent.parent
-DIRECTION_TEXT = {"a_to_b": "A → B", "b_to_a": "B → A"}
 
 
 def open_app(*args: str) -> None:
@@ -168,8 +167,7 @@ class Tray:
             if e.get("source") == "camera":
                 self._notify("Camera", e.get("result", ""), "camera-web-symbolic")
             elif e.get("result") == "played":
-                what = (f"{e.get('label')} crossed the line {DIRECTION_TEXT.get(e.get('direction') or '', '')}"
-                        if e.get("source") == "line" else f"{e.get('label')} in {st['zone']['name']}")
+                what = f"{e.get('label')} in {st['zone']['name']}"
                 self._notify(f"Alarm: {what}", f"{e.get('time', '')[11:16]} · rang on {e.get('speaker') or 'the speaker'}",
                              "dialog-warning-symbolic", urgent=True)
 

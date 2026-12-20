@@ -168,8 +168,8 @@ class Handler(BaseHTTPRequestHandler):
             app.test_custom(body["sound"], float(vol), outputs)
         elif path == "/api/test":
             src = body.get("source")
-            if src not in ("zone", "line", "offline"):
-                self._json({"error": "source must be zone, line or offline"}, 400)
+            if src not in ("zone", "offline"):
+                self._json({"error": "source must be zone or offline"}, 400)
                 return
             app.test_sound(src)
         else:
@@ -248,13 +248,11 @@ section h2{font-size:13px;color:var(--dim);margin:0 0 8px;text-transform:upperca
 <section><h2>Health</h2><div id="health"></div></section>
 <section><h2>Test the sounds</h2><div class="row">
 <button onclick="post('/api/test',{source:'zone'})">Zone sound</button>
-<button onclick="post('/api/test',{source:'line'})">Line sound</button>
 <button onclick="post('/api/test',{source:'offline'})">Offline sound</button></div></section>
 <section><h2>Latest alarms</h2><div id="hist"></div></section>
 </main><script>
 let S={};const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const DIR={a_to_b:'A → B',b_to_a:'B → A'};
 const RES={'played':'alarm played','disarmed':'disarmed: silent','muted':'muted: silent','already playing':'already ringing','another zone is playing':'another alarm ringing','no speaker':'nothing ticked'};
 const OUT={laptop:'Laptop',usb:'UGREEN'};const outs=o=>(o||[]).map(x=>OUT[x]).join(' + ')||'nothing';
 function when(t){const d=new Date(t),n=new Date();const hm=d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
@@ -263,7 +261,7 @@ function kv(k,v,c){return `<div class="kv"><span>${esc(k)}</span><span class="${
 function render(s){S=s;const st=$('state');
  if(!s.armed){st.className='state disarmed';st.innerHTML='<b>DISARMED</b><span>Detection keeps running, no sound</span>'}
  else if(s.muted){st.className='state muted';st.innerHTML='<b>MUTED</b><span>'+(s.mute_until_rearmed?'until you arm again':'until '+esc(when(s.mute_until)))+'</span>'}
- else{st.className='state armed';st.innerHTML='<b>ARMED</b><span>'+esc([s.zone.enabled?'zone '+s.zone.name+' → '+outs(s.zone.outputs):'',s.line.enabled?'line → '+outs(s.line.outputs):''].filter(Boolean).join(' · '))+'</span>'}
+ else{st.className='state armed';st.innerHTML='<b>ARMED</b><span>'+esc(s.zone.enabled?'zone '+s.zone.name+' → '+outs(s.zone.outputs):'zone off')+'</span>'}
  $('arm').textContent=s.armed?'Disarm':'Arm';$('arm').className='primary'+(s.armed?' dis':'');
  $('unmuteRow').style.display=s.muted?'grid':'none';$('stop').className='stop'+(s.playing.length?' on':'');
  $('fr').href=s.frigate_ui||'#';
@@ -278,7 +276,7 @@ function render(s){S=s;const st=$('state');
  $('health').innerHTML=h;
  $('hist').innerHTML=s.history.length?s.history.map(e=>{
   if(e.source==='camera')return `<div class="ev"><span class="ph">camera</span><div>${esc(e.result)}<small>${esc(when(e.time))}</small></div></div>`;
-  const what=e.source==='zone'?`${esc(e.label)} in ${esc(s.zone.name)}`:`${esc(e.label)} crossed ${esc(DIR[e.direction]||'')}`;
+  const what=e.source==='zone'?`${esc(e.label)} in ${esc(s.zone.name)}`:`${esc(e.label)} crossed the line`;
   const img=e.event_id?`<a href="/api/snapshot/${encodeURIComponent(e.event_id)}" target="_blank"><img loading="lazy" src="/api/thumb/${encodeURIComponent(e.event_id)}" alt=""></a>`:'<span class="ph"></span>';
   return `<div class="ev">${img}<div>${what} · ${Math.round(e.score*100)}%<small>${esc(when(e.time))} · ${esc(RES[e.result]||e.result)}${e.speaker?' on '+esc(e.speaker):''}</small></div></div>`}).join(''):'<small style="color:var(--dim)">None yet</small>';
 }

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """NotifyMotion desktop app: one instance (a second launch, e.g. from the tray, opens the asked window in the first).
 
-  notifymotion-app [--library | --settings [PAGE] | --draw zone|line] [--camera NAME]
+  notifymotion-app [--library | --settings [PAGE] | --draw zone] [--camera NAME]
 """
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ button.muted { background-color: rgba(229,165,10,0.28); color: #f8e45c; }
 
 SHORTCUTS = [("Arm / disarm", "<Control><Shift>a"), ("Stop the sound", "<Control>period"),
              ("Alarm library", "<Control>l"), ("Settings", "<Control>comma"), ("Draw the zone", "<Control>d"),
-             ("Draw the line", "<Control><Shift>d"), ("Info", "<Control>i"), ("Quit", "<Control>q")]
+             ("Info", "<Control>i"), ("Quit", "<Control>q")]
 
 
 class Application(Adw.Application):
@@ -66,7 +66,6 @@ class Application(Adw.Application):
             "library": (lambda *_: self.open_library(), None, "<Control>l"),
             "settings": (lambda *_: self.open_settings(), None, "<Control>comma"),
             "draw-zone": (lambda *_: self.draw("zone"), None, "<Control>d"),
-            "draw-line": (lambda *_: self.draw("line"), None, "<Control><Shift>d"),
             "open-frigate": (lambda *_: self.open_uri(self.api.ui_url()), None, None),
             "open-control-page": (lambda *_: self.open_uri(self.api.base), None, None),
             "info": (lambda *_: self.show_info(), None, "<Control>i"),
@@ -87,7 +86,7 @@ class Application(Adw.Application):
         ap = argparse.ArgumentParser(prog="notifymotion-app", add_help=False)
         ap.add_argument("--library", action="store_true")
         ap.add_argument("--settings", nargs="?", const="general")
-        ap.add_argument("--draw", choices=("zone", "line"))
+        ap.add_argument("--draw", choices=("zone",))
         ap.add_argument("--camera")
         ap.add_argument("--screenshot")          # development: save the window as PNG after a few seconds
         ap.add_argument("--screenshot-of", default="main", choices=("main", "settings", "library", "detail", "draw-demo"))
@@ -106,8 +105,8 @@ class Application(Adw.Application):
         if args.screenshot:
             if args.screenshot_of == "draw-demo":
                 def demo():
-                    self.window.start_drawing("line")
-                    self.window.live.edit = [(0.33, 0.78), (0.74, 0.52)]
+                    self.window.start_drawing("zone")
+                    self.window.live.edit = [(0.2, 0.5), (0.6, 0.45), (0.7, 0.9), (0.15, 0.95)]
                     self.window._edit_changed()
                     self.window.live.area.queue_draw()
                     return False

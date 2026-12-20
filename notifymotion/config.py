@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""config.toml: Frigate connection, outputs (laptop speakers, UGREEN USB), zone, line, control page, health,
-schedule.
+"""config.toml: Frigate connection, outputs (laptop speakers, UGREEN USB), the alarm zone, control page,
+health, schedule.
 Tolerant like the Mac app's settings.json: a missing or bad key takes its default (and is logged)."""
 from __future__ import annotations
 
@@ -27,7 +27,6 @@ def _warn(text: str) -> None:
 
 VEHICLES = frozenset({"car", "motorcycle", "bus", "truck"})
 MODES = ("once", "twice", "loop")
-DIRECTIONS = ("both", "a_to_b", "b_to_a")
 OUTPUTS = ("laptop", "usb")    # where an alarm rings: the laptop's speakers, the UGREEN USB card
 SPEAKERS = OUTPUTS
 OLD_OUTPUTS = ("dvr",)         # in configs from before 1.2 (the DVR channel): dropped when read
@@ -65,20 +64,6 @@ class ZoneCfg:
     rearm_after_empty_seconds: float = 5.0   # cooldown ends early once the zone was empty this long; 0 = off
     rule: str = "feet"           # feet (Frigate's own test) | legs (bottom 40 % of the box) | any (any overlap)
     sound: SoundCfg = field(default_factory=SoundCfg)
-
-
-@dataclass
-class LineCfg:
-    enabled: bool = True
-    zone_a: str = "line_a"       # two thin Frigate zones side by side; going A then B is a crossing A → B
-    zone_b: str = "line_b"
-    direction: str = "both"      # both | a_to_b | b_to_a
-    objects: list[str] = field(default_factory=lambda: ["person"])
-    min_score: float = 0.0
-    cooldown_seconds: float = 10.0
-    sound: SoundCfg = field(default_factory=lambda: SoundCfg(sound="doorbell", mode="once", outputs=["usb"]))
-    points: list[float] = field(default_factory=list)   # x1, y1, x2, y2 (0..1) as drawn in the app
-    strip: float = 0.04                                  # width of each strip, fraction of the picture height
 
 
 @dataclass
@@ -133,7 +118,6 @@ class Config:
     frigate: FrigateCfg = field(default_factory=FrigateCfg)
     audio: AudioCfg = field(default_factory=AudioCfg)
     zone: ZoneCfg = field(default_factory=ZoneCfg)
-    line: LineCfg = field(default_factory=LineCfg)
     web: WebCfg = field(default_factory=WebCfg)
     health: HealthCfg = field(default_factory=HealthCfg)
     schedule: ScheduleCfg = field(default_factory=ScheduleCfg)
@@ -157,7 +141,7 @@ def _take(table: dict, key: str, default, where: str, check=None):
     v = table[key]
     want = type(default)
     ok = isinstance(v, want) or (want is float and isinstance(v, int) and not isinstance(v, bool))
-    if ok and want is list and key != "points":
+    if ok and want is list:
         ok = all(isinstance(x, str) for x in v)
     if ok and check is not None:
         ok = check(v)
@@ -247,25 +231,6 @@ def _parse(raw: dict) -> Config:
         sound=_sound(z.get("sound", {}), d.sound, "zone.sound",
                      _old_outputs(z.get("sound", {}), usb)),
     )
-    ln, d = _section(raw, "line"), c.line
-    c.line = LineCfg(
-        enabled=_take(ln, "enabled", d.enabled, "line"),
-        zone_a=_take(ln, "zone_a", d.zone_a, "line", bool),
-        zone_b=_take(ln, "zone_b", d.zone_b, "line", bool),
-        direction=_take(ln, "direction", d.direction, "line", lambda v: v in DIRECTIONS),
-        objects=_take(ln, "objects", d.objects, "line", bool),
-        min_score=_take(ln, "min_score", d.min_score, "line", lambda v: 0 <= v <= 1),
-        cooldown_seconds=_take(ln, "cooldown_seconds", d.cooldown_seconds, "line", lambda v: v >= 0),
-        sound=_sound(ln.get("sound", {}), d.sound, "line.sound",
-                     _old_outputs(ln.get("sound", {}), usb)),
-        points=_take(ln, "points", d.points, "line",
-                     lambda v: len(v) in (0, 4) and all(isinstance(x, (int, float)) and 0 <= x <= 1 for x in v)),
-        strip=_take(ln, "strip", d.strip, "line", lambda v: 0.005 <= v <= 0.3),
-    )
-    c.line.points = [float(x) for x in c.line.points]
-    if c.line.zone_a == c.line.zone_b:
-        _warn("line.zone_a and line.zone_b are the same zone: the line is off")
-        c.line.enabled = False
     w, d = _section(raw, "web"), c.web
     c.web = WebCfg(
         enabled=_take(w, "enabled", d.enabled, "web"),
@@ -400,23 +365,6 @@ sound = "siren-sweep"
 volume = 0.8
 mode = "twice"
 outputs = ["usb"]             # "laptop", "usb" or both
-
-# The crossing line = two thin Frigate zones drawn side by side along the line.
-# Entering line_a then line_b is a crossing A -> B.
-[line]
-enabled = true
-zone_a = "line_a"
-zone_b = "line_b"
-direction = "both"            # both | a_to_b | b_to_a
-objects = ["person"]
-min_score = 0.0
-cooldown_seconds = 10
-
-[line.sound]
-sound = "doorbell"
-volume = 0.8
-mode = "once"
-outputs = ["usb"]
 
 # Control page for your phone: http://<this laptop's IP>:8090
 [web]

@@ -64,16 +64,15 @@ class ConfigTests(unittest.TestCase):
     def test_default_file_parses_to_defaults(self):
         c = parse(tomllib.loads(DEFAULT_TOML.replace("@PASSWORD@", "x")))
         self.assertEqual(c.zone.name, "alarm_zone")
-        self.assertEqual(c.line.sound.sound, "doorbell")
         self.assertEqual(c.audio.speaker, "usb")
         self.assertEqual(c.web.password, "x")
 
     def test_bad_values_take_defaults(self):
         c = parse({"zone": {"cooldown_seconds": "x", "sound": {"sound": "nope", "volume": 3, "mode": "loop"}},
-                   "line": {"zone_a": "s", "zone_b": "s"}, "schedule": {"arm_at": "25:00"}, "audio": []})
+                   "line": {"zone_a": "s"}, "schedule": {"arm_at": "25:00"}, "audio": []})
         self.assertEqual(c.zone.cooldown_seconds, 30.0)
         self.assertEqual((c.zone.sound.sound, c.zone.sound.volume, c.zone.sound.mode), ("siren-sweep", 0.8, "loop"))
-        self.assertFalse(c.line.enabled)
+        self.assertFalse(hasattr(c, "line"))                  # an old [line] is ignored
         self.assertEqual(c.schedule.arm_at, "22:00")
         self.assertEqual(c.zone.rearm_after_empty_seconds, 5.0)
         self.assertEqual(parse({"zone": {"cooldown_seconds": 12}}).zone.cooldown_seconds, 12.0)
@@ -82,11 +81,11 @@ class ConfigTests(unittest.TestCase):
         mine, theirs = [], []
         t = threading.Thread(target=lambda: parse({"schedule": {"arm_at": "99:99"}}, theirs))
         t.start()
-        parse({"zone": {"cooldown_seconds": "x"}, "line": {"zone_a": "s", "zone_b": "s"}}, mine)
+        parse({"zone": {"cooldown_seconds": "x", "min_score": 2}}, mine)
         t.join()
         self.assertEqual(len(mine), 2)
-        self.assertTrue(mine[0].startswith("zone.cooldown_seconds = 'x' is not valid"))
-        self.assertIn("same zone", mine[1])
+        self.assertTrue(mine[0].startswith("zone.min_score = 2 is not valid"))
+        self.assertTrue(mine[1].startswith("zone.cooldown_seconds = 'x' is not valid"))
         self.assertEqual(len(theirs), 1)
         self.assertIn("arm_at", theirs[0])
         parse({"zone": {"cooldown_seconds": "x"}})      # nobody collecting: only logged
@@ -242,23 +241,19 @@ class OutputsTests(unittest.TestCase):
         from notifymotion.config import parse
         c = parse({"audio": {"speaker": "usb"},
                    "zone": {"sound": {"sound": "doorbell", "speaker": ""}},
-                   "line": {"sound": {"sound": "doorbell", "speaker": "alsa_output.pci-0000_00_1f.3"}},
-                   "health": {"offline_sound": {"speaker": "usb"}},
+                   "health": {"offline_sound": {"speaker": "alsa_output.pci-0000_00_1f.3"}},
                    "dvr": {"send_zone": True, "send_line": False}})
         self.assertEqual(c.zone.sound.outputs, ["usb"])
-        self.assertEqual(c.line.sound.outputs, ["laptop"])
-        self.assertEqual(c.health.offline_sound.outputs, ["usb"])
+        self.assertEqual(c.health.offline_sound.outputs, ["laptop"])
 
     def test_new_config_and_bad_outputs(self):
         from notifymotion.config import parse
         warn: list[str] = []
         c = parse({"zone": {"sound": {"outputs": ["dvr", "laptop"]}},
-                   "line": {"sound": {"outputs": ["usb", "speaker9"]}},
-                   "health": {"offline_sound": {"outputs": []}}}, warn)
+                   "health": {"offline_sound": {"outputs": ["usb", "speaker9"]}}}, warn)
         self.assertEqual(c.zone.sound.outputs, ["laptop"])        # the old DVR output is dropped quietly
-        self.assertEqual(c.line.sound.outputs, ["usb"])           # the default
-        self.assertEqual(c.health.offline_sound.outputs, [])
-        self.assertTrue(any("line.sound.outputs" in w for w in warn))
+        self.assertEqual(c.health.offline_sound.outputs, ["usb"])  # the default
+        self.assertTrue(any("health.offline_sound.outputs" in w for w in warn))
 
     def player(self, sinks, **audio):
         from notifymotion.audio import SoundPlayer
@@ -289,7 +284,7 @@ class OutputsTests(unittest.TestCase):
             self.assertEqual(sorted(names), ["Built-in", "UGREEN"])
             self.assertEqual(p.playing, {"zone"})
             p.sinks = [self.LAPTOP]                                # unplugged: only one playback, on the laptop
-            self.assertEqual(p.play("line", "doorbell", 0.5, "once", ["laptop", "usb"]), ["Built-in"])
+            self.assertEqual(p.play("offline", "doorbell", 0.5, "once", ["laptop", "usb"]), ["Built-in"])
             self.assertEqual(p.play("test", "doorbell", 0.5, "once", []), [])
         with mock.patch("notifymotion.audio._Playback.stop") as stop:
             p.stop()
