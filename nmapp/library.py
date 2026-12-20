@@ -215,8 +215,12 @@ class LibraryWindow(Adw.Window):
             pic_w: Gtk.Widget = Gtk.Image(icon_name="notifymotion-camera-symbolic", pixel_size=48, css_classes=["thumb"])
             pic_w.set_size_request(200, 132)
         else:
-            pic_w = pic
-            self._thumb(eid, pic)
+            missing = Gtk.Image(icon_name="notifymotion-picture-unavailable-symbolic", pixel_size=48, visible=False,
+                                halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER, css_classes=["dim-label"],
+                                tooltip_text="Frigate no longer has this picture")
+            pic_w = Gtk.Overlay(child=pic)
+            pic_w.add_overlay(missing)
+            self._thumb(eid, pic, missing)
         title = Gtk.Label(label=event_text(e, self.zone_name), xalign=0, ellipsize=Pango.EllipsizeMode.END,
                           css_classes=["heading", "card-label"])
         t = datetime.fromisoformat(e["time"]).strftime("%d %b %H:%M:%S") if e.get("time") else ""
@@ -233,12 +237,16 @@ class LibraryWindow(Adw.Window):
         b.connect("clicked", lambda *_: self.open_detail(i))
         return b
 
-    def _thumb(self, eid: str | None, pic: Gtk.Picture) -> None:
+    def _thumb(self, eid: str | None, pic: Gtk.Picture, missing: Gtk.Widget) -> None:
+        """Loads the card's picture; shows `missing` over the black card when there is none."""
         if not eid:
+            missing.set_visible(True)
             return
         if eid in self.thumbs:
             if self.thumbs[eid] is not None:
                 pic.set_paintable(self.thumbs[eid])
+            else:
+                missing.set_visible(True)
             return
 
         def done(data):
@@ -249,7 +257,13 @@ class LibraryWindow(Adw.Window):
             self.thumbs[eid] = tex
             if tex:
                 pic.set_paintable(tex)
-        run_async(self.api.thumbnail, eid, done=done, error=lambda e: self.thumbs.__setitem__(eid, None))
+            else:
+                missing.set_visible(True)
+
+        def error(_err):
+            self.thumbs[eid] = None
+            missing.set_visible(True)
+        run_async(self.api.thumbnail, eid, done=done, error=error)
 
     # MARK: detail
 
