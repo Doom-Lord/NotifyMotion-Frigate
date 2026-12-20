@@ -5,7 +5,7 @@ An alarm can be deleted from the large view, or the whole Library cleared (Friga
 from __future__ import annotations
 
 import urllib.parse
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 
 import gi
 
@@ -14,7 +14,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, GLib, Gtk, Pango  # noqa: E402
 
 from .client import run_async  # noqa: E402
-from .window import RESULT_TEXT, event_text  # noqa: E402
+from .window import RESULT_TEXT, event_text, format_time, parse_time  # noqa: E402
 
 PAGE = 120
 WHAT = [("all", "Zone alarms"), ("camera", "Camera offline")]
@@ -23,10 +23,8 @@ RESULT = [("all", "Rang or silent"), ("played", "Rang"), ("silent", "Silent")]
 
 
 def _day(e: dict) -> date | None:
-    try:
-        return datetime.fromisoformat(e["time"]).date()
-    except (KeyError, TypeError, ValueError):
-        return None
+    t = parse_time(e.get("time"))
+    return t.date() if t else None
 
 
 def day_label(d: date) -> str:
@@ -233,7 +231,7 @@ class LibraryWindow(Adw.Window):
             self._thumb(eid, pic, missing)
         title = Gtk.Label(label=event_text(e, self.zone_name), xalign=0, ellipsize=Pango.EllipsizeMode.END,
                           css_classes=["heading", "card-label"])
-        t = datetime.fromisoformat(e["time"]).strftime("%d %b %H:%M:%S") if e.get("time") else ""
+        t = format_time(e.get("time"), "%d %b %H:%M:%S")
         sub = Gtk.Label(label=f"{t} · {RESULT_TEXT.get(e.get('result'), e.get('result') or '')}", xalign=0,
                         ellipsize=Pango.EllipsizeMode.END, css_classes=["dim-label", "card-label"])
         if e.get("result") == "played":
@@ -300,7 +298,7 @@ class LibraryWindow(Adw.Window):
         self.next_b.set_sensitive(self.detail_index < len(self.shown) - 1)
         eid = e.get("event_id")
         self.open_b.set_visible(bool(eid))
-        t = datetime.fromisoformat(e["time"]) if e.get("time") else None
+        t = parse_time(e.get("time"))
         self.rows["what"].set_subtitle(event_text(e, self.zone_name))
         self.rows["when"].set_subtitle(t.strftime("%A %d %B %Y, %H:%M:%S") if t else "")
         self.rows["score"].set_subtitle(f"{round(e['score'] * 100)} %" if e.get("score") is not None else "—")
@@ -370,7 +368,7 @@ class LibraryWindow(Adw.Window):
         if not self.shown or self.nav.get_visible_page() is not self.detail:
             return
         e = self.shown[self.detail_index]
-        when = datetime.fromisoformat(e["time"]).strftime("%d %b %H:%M:%S") if e.get("time") else ""
+        when = format_time(e.get("time"), "%d %b %H:%M:%S")
         self._confirm("Delete this alarm?",
                       f"{event_text(e, self.zone_name)}, {when}, goes from NotifyMotion's Library. "
                       "Frigate keeps its own event, picture and recording.",

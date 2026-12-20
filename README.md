@@ -130,8 +130,8 @@ Open **NotifyMotion** from the menu:
 2. **Settings → Alarm**: the USB sound card and the laptop speakers (each with a Test button), and which of the
    two the zone alarm **rings on**.
 3. **Draw Zone…** (Ctrl+D): click the corners on the live picture, **Save**. The zone is written straight into
-   Frigate (no restart) and becomes the alarm zone. Then **Settings → Detection → Rings when**: feet / legs /
-   any.
+   Frigate (no restart) and becomes the alarm zone. The camera from step 1 has to exist in Frigate. Then
+   **Settings → Detection → Rings when**: feet / legs / any.
 
 You can also draw zones in Frigate's own UI (Settings → Masks / Zones) and pick them in Settings → Detection.
 
@@ -185,7 +185,8 @@ You can also draw zones in Frigate's own UI (Settings → Masks / Zones) and pic
   For `legs` / `any` the service tests each box Frigate reports against the zone's outline from Frigate's config.
   Frigate sends a new box when the person moves ~6 % of the frame, changes zone, or every 5 s.
 - People and vehicles have separate cooldowns. `min_score` adds a bar on top of Frigate's own threshold.
-- **Disarmed or muted**: alarms are recorded silently (Library, phone page). "Mute until morning" ends at 07:00.
+- **Disarmed or muted**, or no *Rings on* speaker ticked: alarms are recorded silently (Library, phone page).
+  "Mute until morning" ends at 07:00.
 - **Camera offline** (no frames for `offline_after_seconds`): a warning tone when armed.
 
 ## Configuration

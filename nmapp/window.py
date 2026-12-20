@@ -21,7 +21,8 @@ STATUS_EVERY_MS = 1000
 STATS_EVERY_S = 5
 FRIGATE_CONFIG_EVERY_S = 60
 RESULT_TEXT = {"played": "rang", "disarmed": "silent: disarmed", "muted": "silent: muted",
-               "already playing": "already ringing", "another zone is playing": "another alarm ringing"}
+               "already playing": "already ringing", "another zone is playing": "another alarm ringing",
+               "no speaker": "silent: no speaker ticked"}
 
 
 def frigate_objects(objects: list[str]) -> list[str]:
@@ -44,10 +45,21 @@ def _zone_value(z: dict) -> dict:
     return out
 
 
-def when(iso: str) -> str:
+def parse_time(iso) -> datetime | None:
     try:
-        t = datetime.fromisoformat(iso)
+        return datetime.fromisoformat(iso)
     except (TypeError, ValueError):
+        return None
+
+
+def format_time(iso, fmt: str) -> str:
+    t = parse_time(iso)
+    return t.strftime(fmt) if t else ""
+
+
+def when(iso: str) -> str:
+    t = parse_time(iso)
+    if not t:
         return ""
     return t.strftime("%H:%M") if t.date() == datetime.now().date() else t.strftime("%d %b %H:%M")
 
@@ -385,8 +397,8 @@ class MainWindow(Adw.ApplicationWindow):
             self.toast("Still connecting: try again in a moment")
             return
         if not self.watches_camera():
-            self.toast(f"Alarms only watch {self.cfg['frigate']['camera']}: switch to it, or change "
-                       f"Settings → Camera")
+            self.toast(f"Alarms watch {self.cfg['frigate']['camera']}, which Frigate doesn't have: "
+                       f"change Settings → Camera")
             return
         name = self.cfg["zone"]["name"]
         self.zone_name.set_text(name)

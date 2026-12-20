@@ -69,16 +69,6 @@ def parse_publish(flags: int, body: bytes) -> tuple[str, bytes, int | None]:
     return topic, rest, pid
 
 
-def topic_matches(pattern: str, topic: str) -> bool:
-    p, t = pattern.split("/"), topic.split("/")
-    for i, part in enumerate(p):
-        if part == "#":
-            return True
-        if i >= len(t) or (part != "+" and part != t[i]):
-            return False
-    return len(p) == len(t)
-
-
 class Subscriber(threading.Thread):
     def __init__(self, host: str, port: int, topics: list[str], on_message, on_state=None,
                  username: str = "", password: str = "", keepalive: int = 30):

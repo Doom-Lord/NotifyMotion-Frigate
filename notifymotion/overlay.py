@@ -10,8 +10,8 @@ OTHER_RGB = (0.95, 0.96, 0.98)
 
 
 class Painter:
-    def __init__(self, cr, rect, scale: float = 1.0):
-        self.cr, self.rect, self.s = cr, rect, scale
+    def __init__(self, cr, rect):
+        self.cr, self.rect = cr, rect
 
     def px(self, p: Point):
         rx, ry, rw, rh = self.rect
@@ -29,8 +29,8 @@ class Painter:
             cr.set_source_rgba(*rgb, fill_alpha)
             cr.fill_preserve()
         cr.set_source_rgba(*rgb, line_alpha)
-        cr.set_line_width(width * self.s)
-        cr.set_dash([6.0 * self.s, 4.0 * self.s] if dash else [])
+        cr.set_line_width(width)
+        cr.set_dash([6.0, 4.0] if dash else [])
         cr.stroke()
         cr.set_dash([])
 
@@ -38,9 +38,9 @@ class Painter:
         cr = self.cr
         x, y = self.px(p)
         cr.select_font_face("Sans", 0, 1)
-        cr.set_font_size(size * self.s)
+        cr.set_font_size(size)
         ext = cr.text_extents(text)
-        pad = 4 * self.s
+        pad = 4
         cr.set_source_rgba(0, 0, 0, 0.6)
         cr.rectangle(x - ext.width / 2 - pad, y - ext.height / 2 - pad, ext.width + 2 * pad, ext.height + 2 * pad)
         cr.fill()

@@ -19,7 +19,7 @@ from notifymotion import mqtt
 from notifymotion.alarm import Snooze, decide, next_play
 from notifymotion.app import next_morning
 from notifymotion.audio import padded, resolve
-from notifymotion.config import DEFAULT_TOML, parse, pick_camera
+from notifymotion.config import DEFAULT_TOML, Config, parse, pick_camera
 
 
 class AlarmPolicy(unittest.TestCase):   # same cases as the Mac app's test_core
@@ -52,9 +52,9 @@ class AlarmPolicy(unittest.TestCase):   # same cases as the Mac app's test_core
 class ConfigTests(unittest.TestCase):
     def test_default_file_parses_to_defaults(self):
         c = parse(tomllib.loads(DEFAULT_TOML.replace("@PASSWORD@", "x")))
-        self.assertEqual(c.zone.name, "alarm_zone")
-        self.assertEqual(c.audio.speaker, "usb")
         self.assertEqual(c.web.password, "x")
+        c.web.password = Config().web.password
+        self.assertEqual(c, Config())       # the commented file and the dataclass defaults must agree
 
     def test_bad_values_take_defaults(self):
         c = parse({"zone": {"cooldown_seconds": "x", "sound": {"sound": "nope", "volume": 3, "mode": "loop"}},
@@ -112,8 +112,6 @@ class MqttTests(unittest.TestCase):
         self.assertIn(b"\x00\x04MQTT\x04\x02\x00\x1e", p)
         topic, payload, pid = mqtt.parse_publish(0, mqtt.mstr("frigate/events") + b"{}")
         self.assertEqual((topic, payload, pid), ("frigate/events", b"{}", None))
-        self.assertTrue(mqtt.topic_matches("frigate/#", "frigate/events"))
-        self.assertFalse(mqtt.topic_matches("frigate/+", "frigate/a/b"))
 
     def test_oversized_packet_is_refused(self):
         sub = mqtt.Subscriber("127.0.0.1", 1, ["frigate/events"], lambda t, p: None)

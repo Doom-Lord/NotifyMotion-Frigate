@@ -81,10 +81,6 @@ class LiveView(Gtk.Overlay):
         self.zones, self.alarm_zone, self.zone_on = zones, alarm_zone, zone_on
         self.area.queue_draw()
 
-    @property
-    def aspect(self) -> float:
-        return self.img_size[0] / max(self.img_size[1], 1)
-
     def _rect(self):
         return contain_rect(self.area.get_width(), self.area.get_height(), *self.img_size)
 

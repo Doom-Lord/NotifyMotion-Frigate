@@ -85,7 +85,7 @@ class App:
         try:
             lines = (self.state_dir / "history.jsonl").read_text().splitlines()
             self._history_lines = len(lines)
-            for line in lines[-HISTORY_MAX * 3 // 2:]:
+            for line in lines[-HISTORY_MAX:]:
                 try:
                     e = json.loads(line)
                 except ValueError:
