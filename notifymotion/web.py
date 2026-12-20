@@ -156,6 +156,19 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/config":
             self._save_config(body)
             return
+        elif path in ("/api/history/delete", "/api/history/clear"):
+            ids = body.get("ids")
+            if path.endswith("delete") and not (isinstance(ids, list) and all(
+                    isinstance(i, int) and not isinstance(i, bool) for i in ids)):
+                self._json({"error": "ids must be a list of alarm ids"}, 400)
+                return
+            try:
+                gone = app.delete_history(None if path.endswith("clear") else set(ids))
+            except OSError as e:
+                self._json({"error": f"Could not save the Library: {e}"}, 500)
+                return
+            self._json({"deleted": gone})
+            return
         elif path == "/api/test" and "sound" in body:
             vol = body.get("volume", 0.8)
             if body.get("sound") not in SOUNDS or not isinstance(vol, (int, float)) or not 0 <= vol <= 1:

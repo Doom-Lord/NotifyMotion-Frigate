@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The alarm library: every alarm the service saw (rang or silent), with Frigate's pictures, filtered by day,
-zone / camera, people / vehicles and result; a large view with ← / → and a link to the event in Frigate."""
+zone / camera, people / vehicles and result; a large view with ← / → and a link to the event in Frigate.
+An alarm can be deleted from the large view, or the whole Library cleared (Frigate keeps its own events)."""
 from __future__ import annotations
 
 import urllib.parse
@@ -49,13 +50,17 @@ class LibraryWindow(Adw.Window):
         self.detail_index = 0
 
         self.nav = Adw.NavigationView()
-        self.set_content(self.nav)
+        self.toasts = Adw.ToastOverlay(child=self.nav)
+        self.set_content(self.toasts)
 
         # grid page
         header = Adw.HeaderBar()
         refresh = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Refresh (F5)")
         refresh.connect("clicked", lambda *_: self.reload())
         header.pack_start(refresh)
+        self.clear_b = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text="Clear Library…", sensitive=False)
+        self.clear_b.connect("clicked", lambda *_: self._ask_clear())
+        header.pack_end(self.clear_b)
         self.count = Gtk.Label(css_classes=["dim-label"])
         header.pack_end(self.count)
 
@@ -102,6 +107,10 @@ class LibraryWindow(Adw.Window):
         nav_box.append(self.prev_b)
         nav_box.append(self.next_b)
         dh.pack_end(nav_box)
+        self.delete_b = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text="Delete this alarm (Delete)",
+                                   css_classes=["destructive-action"])
+        self.delete_b.connect("clicked", lambda *_: self._ask_delete())
+        dh.pack_end(self.delete_b)
         self.open_b = Gtk.Button(label="Open in Frigate")
         self.open_b.connect("clicked", lambda *_: self._open_frigate())
         dh.pack_end(self.open_b)
@@ -148,6 +157,7 @@ class LibraryWindow(Adw.Window):
 
         def done(hist):
             self.all = hist
+            self.clear_b.set_sensitive(bool(hist))
             days = sorted({d for d in map(_day, hist) if d}, reverse=True)
             cur = self.days[self.day_dd.get_selected()] if self.day_dd.get_selected() < len(self.days) else None
             self.days = [None] + days
@@ -333,6 +343,9 @@ class LibraryWindow(Adw.Window):
             self.reload()
             return True
         if self.nav.get_visible_page() is self.detail:
+            if keyval == Gdk.KEY_Delete:
+                self._ask_delete()
+                return True
             if keyval == Gdk.KEY_Left:
                 self.step(-1)
                 return True
@@ -340,3 +353,68 @@ class LibraryWindow(Adw.Window):
                 self.step(1)
                 return True
         return False
+
+    # MARK: deleting
+
+    def _confirm(self, heading: str, body: str, verb: str, then) -> None:
+        d = Adw.AlertDialog(heading=heading, body=body)
+        d.add_response("cancel", "Cancel")
+        d.add_response("delete", verb)
+        d.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
+        d.set_default_response("cancel")
+        d.set_close_response("cancel")
+        d.connect("response", lambda _d, r: r == "delete" and then())
+        d.present(self)
+
+    def _ask_delete(self) -> None:
+        if not self.shown or self.nav.get_visible_page() is not self.detail:
+            return
+        e = self.shown[self.detail_index]
+        if not isinstance(e.get("id"), int):
+            self._toast("This alarm can't be deleted: restart the service (it's older than this app)")
+            return
+        when = datetime.fromisoformat(e["time"]).strftime("%d %b %H:%M:%S") if e.get("time") else ""
+        self._confirm("Delete this alarm?",
+                      f"{event_text(e, self.zone_name)}, {when}, goes from NotifyMotion's Library. "
+                      "Frigate keeps its own event, picture and recording.",
+                      "Delete", lambda: self._delete([e]))
+
+    def _ask_clear(self) -> None:
+        n = len(self.all)
+        if not n:
+            return
+        self._confirm("Clear the Alarm Library?",
+                      f"All {n} alarm{'s' if n != 1 else ''} go from NotifyMotion's Library; this can't be undone. "
+                      "Frigate keeps its own events, pictures and recordings.",
+                      "Clear Library", lambda: self._delete(None))
+
+    def _delete(self, entries: list[dict] | None) -> None:
+        """Delete `entries` (None = all) in the service, then show the Library without them."""
+        def done(r):
+            gone = r.get("deleted", 0)
+            if entries is None:
+                self.all, ids = [], None
+            else:
+                ids = {e["id"] for e in entries}
+                self.all = [e for e in self.all if e.get("id") not in ids]
+            idx = self.detail_index
+            self.clear_b.set_sensitive(bool(self.all))
+            self.apply_filter()
+            if self.nav.get_visible_page() is self.detail:
+                if self.shown and ids is not None:
+                    self.detail_index = min(idx, len(self.shown) - 1)   # the next older alarm takes its place
+                    self._show_detail()
+                else:
+                    self.nav.pop()
+            self._toast("Library cleared" if ids is None else
+                        "Alarm deleted" if gone == 1 else f"{gone} alarms deleted")
+
+        def error(err):
+            self._toast(f"Could not delete: {err}")
+        if entries is None:
+            run_async(self.api.clear_history, done=done, error=error)
+        else:
+            run_async(self.api.delete_history, [e["id"] for e in entries], done=done, error=error)
+
+    def _toast(self, text: str) -> None:
+        self.toasts.add_toast(Adw.Toast(title=text, timeout=4))

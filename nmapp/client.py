@@ -117,6 +117,12 @@ class Api:
     def history(self):
         return self.service("/api/history")
 
+    def delete_history(self, ids: list[int]):
+        return self.service("/api/history/delete", {"ids": ids})
+
+    def clear_history(self):
+        return self.service("/api/history/clear", {})
+
     def speakers(self):
         return self.service("/api/speakers")
 

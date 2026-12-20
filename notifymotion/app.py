@@ -100,6 +100,10 @@ class App:
                     self._next_id = max(self._next_id, e["id"] + 1)
         except OSError:
             pass
+        for e in self.history:                   # entries from before ids (1.0): an id, so they can be deleted
+            if not isinstance(e.get("id"), int):
+                e["id"] = self._next_id
+                self._next_id += 1
 
     def _save(self) -> None:
         s = {"armed": self.armed, "snooze_until": self.snooze.until.isoformat() if self.snooze.until else None,
@@ -122,12 +126,28 @@ class App:
                 fh.write(json.dumps(line) + "\n")
             self._history_lines += 1
             if self._history_lines > HISTORY_MAX * 3 // 2:
-                self._history_lines = len(self.history)
-                tmp = self.state_dir / "history.jsonl.tmp"
-                tmp.write_text("".join(json.dumps(e) + "\n" for e in self.history))
-                os.replace(tmp, self.state_dir / "history.jsonl")
+                self._rewrite_history()
         except OSError as e:
             log.error("saving history failed: %s", e)
+
+    def _rewrite_history(self) -> None:
+        """The history file from memory, written atomically (call with self.lock held). Raises OSError."""
+        tmp = self.state_dir / "history.jsonl.tmp"
+        tmp.write_text("".join(json.dumps(e) + "\n" for e in self.history))
+        os.replace(tmp, self.state_dir / "history.jsonl")
+        self._history_lines = len(self.history)
+
+    def delete_history(self, ids: set[int] | None) -> int:
+        """Remove these alarms from the Library (None = all of them); → how many went. Frigate's own events,
+        pictures and recordings are not touched."""
+        with self.lock:
+            keep = [] if ids is None else [e for e in self.history if e.get("id") not in ids]
+            gone = len(self.history) - len(keep)
+            if gone:
+                self.history = deque(keep, maxlen=HISTORY_MAX)
+                self._rewrite_history()
+                log.info("Library: %s", "cleared" if ids is None else f"{gone} alarm{'s' if gone != 1 else ''} deleted")
+            return gone
 
     # MARK: running
 
