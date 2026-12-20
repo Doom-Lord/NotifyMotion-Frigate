@@ -33,8 +33,14 @@ page**. It is the Linux successor of NotifyMotion for Intel Macs, which did the 
   offline.
 - **Arm / disarm / mute** (15 min, 1 h, until morning, until armed). Disarmed or muted, alarms are still
   recorded silently.
-- **Desktop app** (GTK 4 / libadwaita): live picture with the zone drawn on it, drawing the zone with the mouse,
-  settings, and an alarm library with Frigate's pictures.
+- **Two outputs**: the USB card is unmuted and set to its alarm volume before every alarm (USB cards often come
+  back muted after a replug); the laptop is set to its own alarm volume and put back as it was afterwards.
+- **Desktop app** (GTK 4 / libadwaita): live picture with the zone drawn on it, drawing the zone with the mouse
+  (written straight into Frigate), settings with a Test button for each speaker and each sound, and banners when
+  something is wrong.
+- **Alarm Library**: every alarm, rang or silent, with Frigate's pictures; filters by day, kind, people /
+  vehicles and result; a large view with ← / →, **Open in Frigate**, and **Delete** (or clear the whole Library;
+  Frigate keeps its own events and recordings).
 - **Tray icon**: armed / muted / ringing at a glance, arm, mute and stop from the panel, a notification for each
   alarm.
 - **Phone page** on your home Wi-Fi (password protected): arm, mute, **STOP SOUND**, test sounds, recent alarms.
@@ -108,7 +114,7 @@ UHD 630). [`tools_yolov9_to_320.py`](tools_yolov9_to_320.py) rebuilds a 640×640
 
 ### 2. Install NotifyMotion
 ```sh
-git clone <this repository> && cd <it>
+git clone https://github.com/Doom-Lord/NotifyMotion-Frigate.git && cd NotifyMotion-Frigate
 ./install.sh
 ```
 `install.sh` (no sudo) copies the app to `~/.local/share/notifymotion/app`, adds the commands `notifymotion`,
@@ -133,18 +139,35 @@ You can also draw zones in Frigate's own UI (Settings → Masks / Zones) and pic
 
 ## Using it
 - **Desktop app** (*NotifyMotion* in the menu):
-  - the main window shows the live picture: the alarm zone in red, other Frigate zones dashed;
-  - the header has **Armed / Disarmed**, Mute, **Stop sound** (while ringing), the camera, Library and Settings;
-  - banners warn when something is wrong (service down, camera offline, speaker missing, zone not in Frigate);
-  - **Alarm Library** (Ctrl+L): every alarm, rang or silent, with Frigate's pictures, filters, and
-    **Open in Frigate**.
+  - the main window shows the live picture of the camera chosen in Settings → Camera: the alarm zone in red,
+    other Frigate zones dashed; the title shows the camera and its frame rate;
+  - the header has **Armed / Disarmed**, Mute, **Stop sound** (while ringing), the Library and Settings;
+  - the status line shows Frigate, the alarm link (MQTT), the USB speaker, the detector's speed and the last
+    alarm;
+  - banners warn when something is wrong (service down, camera offline, USB speaker unplugged, zone not in
+    Frigate), most with a button that starts the service or opens the right Settings tab;
+  - **Alarm Library** (Ctrl+L): see above; ← / → step through alarms, Delete deletes one, F5 refreshes;
+  - **Info** (Ctrl+I): service version, Frigate version, detector model and speed, cameras, speaker, MQTT;
+  - **Settings** (Ctrl+,), one tab each with its own Save button (Ctrl+S); closing with unsaved changes asks
+    first:
+    - *General*: service status and restart, the tray icon, open the app at login;
+    - *Camera*: the alarm camera, Frigate and MQTT addresses, the camera-offline warning and its sound;
+    - *Detection*: the zone, *Rings when* (feet / legs / any), people / vehicles, minimum score, cooldown,
+      re-arm;
+    - *Alarm*: the USB card (volume, fall back to the laptop), the laptop speakers (alarm volume), the zone's
+      sound, volume, play mode and *Rings on* ticks, silent lead-in, one alarm at a time, longest loop;
+    - *Phone*: the phone page's address (with a Copy button), port, user and password.
+  - Keyboard: Ctrl+Shift+A arm / disarm, Ctrl+. stop the sound, Ctrl+D draw the zone, Ctrl+? all shortcuts,
+    Ctrl+Q quit. While drawing: Ctrl+Z / Backspace undo, Enter save, Esc cancel.
 - **Tray icon**: a CCTV camera. Green dot = armed, yellow = muted, red blinking = ringing, slashed = disarmed.
-  Left click opens the app; right click arms, stops, mutes.
+  Left click opens the app; right click arms, stops, mutes, unmutes, opens the Library or Settings. A desktop
+  notification for every alarm that rings and every camera offline / back.
 - **Phone**: `http://<laptop IP>:8090`, user `admin`, the password from Settings → Phone (or
-  `[web] password` in the config). Tip: "Add to Home screen".
+  `[web] password` in the config): arm / disarm, mute, **STOP SOUND**, health (camera, Frigate, MQTT, both
+  speakers), test sounds, the latest alarms with thumbnails, and a link to Frigate. Tip: "Add to Home screen".
 - **Terminal**:
   ```sh
-  notifymotion --speakers          # list the audio outputs, mark the alarm speaker
+  notifymotion --speakers          # list the audio outputs, mark the USB and laptop ones
   notifymotion --test zone         # play the zone sound (or offline)
   journalctl --user -u notifymotion -f
   systemctl --user restart notifymotion
