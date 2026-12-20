@@ -243,3 +243,85 @@ class WebTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OutputsTests(unittest.TestCase):
+    """The three outputs: old configs carry over; the USB card falls back to the laptop; one playback per sink."""
+
+    def test_old_config_carries_over(self):
+        from notifymotion.config import parse
+        c = parse({"audio": {"speaker": "usb"},
+                   "zone": {"sound": {"sound": "doorbell", "speaker": ""}},
+                   "line": {"sound": {"sound": "doorbell", "speaker": "alsa_output.pci-0000_00_1f.3"}},
+                   "health": {"offline_sound": {"speaker": "usb"}},
+                   "dvr": {"send_zone": True, "send_line": False}})
+        self.assertEqual(c.zone.sound.outputs, ["usb", "dvr"])
+        self.assertEqual(c.line.sound.outputs, ["laptop"])
+        self.assertEqual(c.health.offline_sound.outputs, ["usb"])
+
+    def test_new_config_and_bad_outputs(self):
+        from notifymotion.config import parse
+        warn: list[str] = []
+        c = parse({"zone": {"sound": {"outputs": ["dvr", "laptop"]}},
+                   "line": {"sound": {"outputs": ["usb", "speaker9"]}},
+                   "health": {"offline_sound": {"outputs": []}}}, warn)
+        self.assertEqual(c.zone.sound.outputs, ["laptop", "dvr"])
+        self.assertEqual(c.line.sound.outputs, ["usb", "dvr"])    # the default
+        self.assertEqual(c.health.offline_sound.outputs, [])
+        self.assertTrue(any("line.sound.outputs" in w for w in warn))
+
+    def player(self, sinks, **audio):
+        from notifymotion.audio import SoundPlayer
+        from notifymotion.config import AudioCfg
+        with mock.patch("notifymotion.audio.list_sinks", return_value=sinks):
+            p = SoundPlayer(AudioCfg(**audio), Path(tempfile.mkdtemp()))
+        return p
+
+    LAPTOP = {"name": "alsa_output.pci-0000_00_1f.3.analog-stereo", "description": "Built-in", "state": "", "mute": False}
+    USB = {"name": "alsa_output.usb-C-Media.analog-stereo", "description": "UGREEN", "state": "", "mute": False}
+
+    def test_targets_and_fallback(self):
+        from notifymotion.audio import NOWHERE
+        p = self.player([self.LAPTOP, self.USB])
+        self.assertEqual(p.target_for("usb"), self.USB["name"])
+        self.assertEqual(p.target_for("laptop"), self.LAPTOP["name"])
+        p.sinks = [self.LAPTOP]                                    # unplugged
+        self.assertEqual(p.target_for("usb"), self.LAPTOP["name"])
+        self.assertIs(p.target_for("usb", ("laptop", "usb")), NOWHERE)   # the laptop rings it already
+        p.cfg.usb_fallback = False
+        self.assertIs(p.target_for("usb"), NOWHERE)
+        self.assertFalse(p.speaker_status("usb")["connected"])
+
+    def test_play_on_both_and_stop(self):
+        p = self.player([self.LAPTOP, self.USB], lead_in_ms=0)
+        with mock.patch("notifymotion.audio._Playback.start"):
+            names = p.play("zone", "doorbell", 0.5, "once", ["laptop", "usb", "dvr"])
+            self.assertEqual(sorted(names), ["Built-in", "UGREEN"])
+            self.assertEqual(p.playing, {"zone"})
+            p.sinks = [self.LAPTOP]                                # unplugged: only one playback, on the laptop
+            self.assertEqual(p.play("line", "doorbell", 0.5, "once", ["laptop", "usb"]), ["Built-in"])
+            self.assertEqual(p.play("test", "doorbell", 0.5, "once", ["dvr"]), [])
+        with mock.patch("notifymotion.audio._Playback.stop") as stop:
+            p.stop()
+        self.assertEqual(stop.call_count, 3)
+        self.assertEqual(p.playing, set())
+
+    def test_laptop_volume_put_back(self):
+        p = self.player([self.LAPTOP, self.USB], laptop_volume=80)
+        calls = []
+
+        def run(args, timeout=5.0):
+            calls.append(args)
+            if args[1] == "get-sink-volume":
+                return "Volume: front-left: 26214 /  40% / -23.88 dB"
+            if args[1] == "get-sink-mute":
+                return "Mute: yes"
+            return ""
+        with mock.patch("notifymotion.audio._run", side_effect=run):
+            p.prepare(self.LAPTOP["name"])
+            p.prepare(self.USB["name"])
+            self.assertIn(["pactl", "set-sink-volume", self.LAPTOP["name"], "80%"], calls)
+            self.assertIn(["pactl", "set-sink-volume", self.USB["name"], "100%"], calls)
+            p._give_back(self.LAPTOP["name"])
+        self.assertIn(["pactl", "set-sink-volume", self.LAPTOP["name"], "26214"], calls)
+        self.assertEqual(calls[-1], ["pactl", "set-sink-mute", self.LAPTOP["name"], "1"])

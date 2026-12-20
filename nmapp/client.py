@@ -135,8 +135,10 @@ class Api:
     def stop(self):
         return self.service("/api/stop", {})
 
-    def test(self, source: str | None = None, sound: str | None = None, volume: float = 0.8, speaker: str = ""):
-        body = {"source": source} if source else {"sound": sound, "volume": volume, "speaker": speaker}
+    def test(self, source: str | None = None, sound: str | None = None, volume: float = 0.8,
+             outputs: list[str] | None = None):
+        """An alarm's own test (source), or `sound` on the speakers in `outputs` ("laptop", "usb")."""
+        body = {"source": source} if source else {"sound": sound, "volume": volume, "outputs": outputs or ["usb"]}
         return self.service("/api/test", body)
 
     # MARK: Frigate

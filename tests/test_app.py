@@ -149,7 +149,7 @@ class SettingsApiTests(unittest.TestCase):
 
     def test_send_choice_needs_no_restart(self):
         cfg = to_dict(self.app.cfg)
-        cfg["dvr"]["send_zone"] = True
+        cfg["zone"]["sound"]["outputs"] = ["laptop", "dvr"]
         r = self.call("/api/config", cfg)
         self.assertFalse(r["restart"])
 
@@ -220,6 +220,32 @@ class DvrChannelTests(unittest.TestCase):
         e = self.fire("zone")
         self.assertFalse(self.app.onvif.events.state)
         self.assertNotIn("dvr", e)
+
+    def test_zone_sent_when_ticked(self):
+        self.app.cfg.zone.sound.outputs = ["usb", "dvr"]
+        e = self.fire("zone")
+        self.assertTrue(self.app.onvif.events.state)
+        self.assertIn("sent", e["dvr"])
+
+    def test_line_not_sent_when_unticked(self):
+        self.app.cfg.line.sound.outputs = ["usb"]
+        e = self.fire("line")
+        self.assertFalse(self.app.onvif.events.state)
+        self.assertNotIn("dvr", e)
+
+    def test_dvr_only_and_stop_ends_it(self):
+        self.app.cfg.line.sound.outputs = ["dvr"]
+        e = self.fire("line")
+        self.assertEqual(e["result"], "DVR only")
+        self.assertTrue(self.app.onvif.events.state)
+        self.app.stop_sound()
+        self.assertFalse(self.app.onvif.events.state)
+
+    def test_muted_not_sent(self):
+        self.app.mute(15)
+        e = self.fire("line")
+        self.assertFalse(self.app.onvif.events.state)
+        self.assertEqual(e["dvr"], "not sent: muted")
 
     def test_disarmed(self):
         self.app.armed = False

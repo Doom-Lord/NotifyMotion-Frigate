@@ -19,7 +19,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .audio import default_sink, list_sinks
-from .config import SOUNDS, parse, save, to_dict
+from .config import SOUNDS, SPEAKERS, parse, save, to_dict
 
 log = logging.getLogger("notifymotion.web")
 
@@ -98,8 +98,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json(self.app.history_all())
         elif path == "/api/speakers":
             p = self.app.player
+            usb = p.target_for("usb")
             self._json({"sinks": list_sinks(), "default": default_sink(), "configured": self.app.cfg.audio.speaker,
-                        "resolved": p.target_for("")})
+                        "resolved": usb or None, "laptop": p.laptop_target()})
         elif m := re.fullmatch(r"/api/(thumb|snapshot)/([^/]+)", path):
             self._frigate_image(m.group(1), m.group(2))
         else:
@@ -166,7 +167,11 @@ class Handler(BaseHTTPRequestHandler):
             if body.get("sound") not in SOUNDS or not isinstance(vol, (int, float)) or not 0 <= vol <= 1:
                 self._json({"error": "bad sound or volume"}, 400)
                 return
-            app.test_custom(body["sound"], float(vol), str(body.get("speaker") or ""))
+            outputs = body.get("outputs", ["usb"])
+            if not isinstance(outputs, list) or not all(o in SPEAKERS for o in outputs):
+                self._json({"error": "outputs must be a list of laptop / usb"}, 400)
+                return
+            app.test_custom(body["sound"], float(vol), outputs)
         elif path == "/api/test":
             src = body.get("source")
             if src not in ("zone", "line", "offline"):
@@ -256,7 +261,7 @@ section h2{font-size:13px;color:var(--dim);margin:0 0 8px;text-transform:upperca
 <div class="row" id="unmuteRow" style="display:none"><button onclick="post('/api/unmute')">Unmute</button></div>
 <div class="err" id="err"></div>
 <section><h2>Health</h2><div id="health"></div></section>
-<section><h2>Test the speaker</h2><div class="row">
+<section><h2>Test the sounds</h2><div class="row">
 <button onclick="post('/api/test',{source:'zone'})">Zone sound</button>
 <button onclick="post('/api/test',{source:'line'})">Line sound</button>
 <button onclick="post('/api/test',{source:'offline'})">Offline sound</button></div></section>
@@ -265,23 +270,25 @@ section h2{font-size:13px;color:var(--dim);margin:0 0 8px;text-transform:upperca
 let S={};const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DIR={a_to_b:'A → B',b_to_a:'B → A'};
-const RES={'played':'alarm played','disarmed':'disarmed: silent','muted':'muted: silent','already playing':'already ringing','another zone is playing':'another alarm ringing'};
+const RES={'played':'alarm played','disarmed':'disarmed: silent','muted':'muted: silent','already playing':'already ringing','another zone is playing':'another alarm ringing','DVR only':'DVR beep only','no speaker':'nothing ticked'};
+const OUT={laptop:'Laptop',usb:'UGREEN',dvr:'DVR'};const outs=o=>(o||[]).map(x=>OUT[x]).join(' + ')||'nothing';
 function when(t){const d=new Date(t),n=new Date();const hm=d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
 return d.toDateString()===n.toDateString()?hm:d.toLocaleDateString([], {day:'numeric',month:'short'})+' '+hm}
 function kv(k,v,c){return `<div class="kv"><span>${esc(k)}</span><span class="${c||''}">${esc(v)}</span></div>`}
 function render(s){S=s;const st=$('state');
  if(!s.armed){st.className='state disarmed';st.innerHTML='<b>DISARMED</b><span>Detection keeps running, no sound</span>'}
  else if(s.muted){st.className='state muted';st.innerHTML='<b>MUTED</b><span>'+(s.mute_until_rearmed?'until you arm again':'until '+esc(when(s.mute_until)))+'</span>'}
- else{st.className='state armed';st.innerHTML='<b>ARMED</b><span>'+esc([s.zone.enabled?'zone '+s.zone.name:'',s.line.enabled?'line '+s.line.zones.join('/'):''].filter(Boolean).join(' · '))+'</span>'}
+ else{st.className='state armed';st.innerHTML='<b>ARMED</b><span>'+esc([s.zone.enabled?'zone '+s.zone.name+' → '+outs(s.zone.outputs):'',s.line.enabled?'line → '+outs(s.line.outputs):''].filter(Boolean).join(' · '))+'</span>'}
  $('arm').textContent=s.armed?'Disarm':'Arm';$('arm').className='primary'+(s.armed?' dis':'');
  $('unmuteRow').style.display=s.muted?'grid':'none';$('stop').className='stop'+(s.playing.length?' on':'');
  $('fr').href=s.frigate_ui||'#';
- const c=s.camera,sp=s.speaker;let h='';
+ const c=s.camera,sp=s.speaker,lp=(s.outputs||{}).laptop;let h='';
  h+=kv('Camera '+c.name,c.online===false?'offline':c.online?(c.fps!=null?c.fps.toFixed(1)+' fps':'online'):'checking…',c.online===false?'bad':c.online?'ok':'');
  if(c.error&&c.online!==false)h+=kv('',c.error,'warn');
  h+=kv('Frigate',s.frigate===false?'offline':s.frigate?'online':'—',s.frigate===false?'bad':s.frigate?'ok':'');
  h+=kv('Event link (MQTT)',s.mqtt?'connected':'disconnected',s.mqtt?'ok':'bad');
- h+=kv('Speaker',sp.connected?sp.name:'MISSING → '+sp.name,sp.connected?'ok':'bad');
+ h+=kv('UGREEN USB',sp.connected?sp.name:'UNPLUGGED → '+sp.name,sp.connected?'ok':'bad');
+ if(lp)h+=kv('Laptop speakers',lp.name,'ok');
  const d=s.dvr||{};
  if(d.enabled)h+=kv('DVR channel',d.warning?'problem':d.subscribers+(d.subscribers===1?' DVR':' DVRs')+' subscribed',d.warning?'bad':'ok');
  if(d.warning)h+=kv('',d.warning,'warn');
@@ -291,7 +298,7 @@ function render(s){S=s;const st=$('state');
   if(e.source==='camera')return `<div class="ev"><span class="ph">camera</span><div>${esc(e.result)}<small>${esc(when(e.time))}</small></div></div>`;
   const what=e.source==='zone'?`${esc(e.label)} in ${esc(s.zone.name)}`:`${esc(e.label)} crossed ${esc(DIR[e.direction]||'')}`;
   const img=e.event_id?`<a href="/api/snapshot/${encodeURIComponent(e.event_id)}" target="_blank"><img loading="lazy" src="/api/thumb/${encodeURIComponent(e.event_id)}" alt=""></a>`:'<span class="ph"></span>';
-  return `<div class="ev">${img}<div>${what} · ${Math.round(e.score*100)}%<small>${esc(when(e.time))} · ${esc(RES[e.result]||e.result)}${e.dvr?' · DVR: '+esc(e.dvr):''}</small></div></div>`}).join(''):'<small style="color:var(--dim)">None yet</small>';
+  return `<div class="ev">${img}<div>${what} · ${Math.round(e.score*100)}%<small>${esc(when(e.time))} · ${esc(RES[e.result]||e.result)}${e.speaker?' on '+esc(e.speaker):''}${e.dvr?' · DVR: '+esc(e.dvr):''}</small></div></div>`}).join(''):'<small style="color:var(--dim)">None yet</small>';
 }
 async function post(p,b){try{const r=await fetch(p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});
  if(!r.ok)throw new Error((await r.json()).error||r.status);render(await r.json());$('err').textContent=''}catch(e){$('err').textContent='Failed: '+e.message}}

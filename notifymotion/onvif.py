@@ -269,6 +269,12 @@ class MotionEvents:
         if on_result is not None:
             on_result(ep.result)
 
+    def end(self) -> None:
+        """End the motion alarm now (Stop / Mute), not MOTION_HOLD seconds after the last trigger."""
+        with self.cond:
+            if self.state:
+                self._set(False)
+
     def _timer(self) -> None:
         while not self._stop.wait(0.25):
             with self.cond:

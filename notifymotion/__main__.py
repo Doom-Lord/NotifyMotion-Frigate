@@ -37,12 +37,18 @@ def main(argv: list[str] | None = None) -> int:
     from .audio import list_sinks, resolve
 
     if args.speakers:
-        chosen = resolve(cfg.audio.speaker, list_sinks())
-        for s in list_sinks():
-            mark = "→" if chosen and s["name"] == chosen["name"] else " "
-            print(f"{mark} {s['name']}\n    {s['description']} ({s['state'].lower()})")
-        if not chosen:
-            print(f"\naudio.speaker = {cfg.audio.speaker!r} matches nothing: alarms would use the default output")
+        sinks = list_sinks()
+        usb, laptop = resolve(cfg.audio.speaker, sinks), resolve(cfg.audio.laptop_speaker, sinks)
+        for s in sinks:
+            mark = "USB    →" if usb and s["name"] == usb["name"] else \
+                "Laptop →" if laptop and s["name"] == laptop["name"] else "        "
+            print(f"{mark} {s['name']}\n         {s['description']} ({s['state'].lower()})")
+        if not usb:
+            print(f"\naudio.speaker = {cfg.audio.speaker!r} matches nothing: USB alarms "
+                  + ("ring on the laptop" if cfg.audio.usb_fallback else "are silent"))
+        if not laptop:
+            print(f"audio.laptop_speaker = {cfg.audio.laptop_speaker!r} matches nothing: laptop alarms use the "
+                  "default output")
         return 0
 
     app = App(cfg, state_dir())

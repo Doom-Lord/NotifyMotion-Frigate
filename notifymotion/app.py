@@ -354,14 +354,16 @@ class App:
         except (OSError, urllib.error.URLError):
             return None
 
-    def _send_to_dvr(self, t: Trigger, entry: dict) -> None:
+    def _send_to_dvr(self, outputs: list[str], entry: dict, now: datetime) -> None:
+        """Raise the DVR's alarm when the alarm ticks "dvr" (not while muted; when disarmed, per when_disarmed)."""
         d = self.cfg.dvr
-        if not self.onvif:
-            return
-        if not (d.send_zone if t.source == "zone" else d.send_line):
+        if not self.onvif or "dvr" not in outputs:
             return
         if not (self.armed or d.when_disarmed):
             entry["dvr"] = "not sent: disarmed"
+            return
+        if self.snooze.is_active(now):
+            entry["dvr"] = "not sent: muted"
             return
         entry["dvr"] = "sent"
 
@@ -378,17 +380,20 @@ class App:
         now = datetime.now()
         snd = self._sound_for(t.source)
         verdict = decide(t.source, self.armed, self.snooze, now, self.player.playing, self.cfg.audio.one_alarm_at_a_time)
-        played = verdict == "play" and self.player.play(t.source, snd.sound, snd.volume, snd.mode, snd.speaker)
+        rang = self.player.play(t.source, snd.sound, snd.volume, snd.mode, snd.outputs) if verdict == "play" else []
+        played = bool(rang)
+        if verdict == "play" and not played:
+            verdict = "DVR only" if "dvr" in snd.outputs else "no speaker"
         where = self.cfg.zone.name if t.source == "zone" else f"line {DIRECTION_TEXT.get(t.direction or '', '')}"
         log.info("%s %s (%.0f%%) %s: %s", t.label, "entered" if t.source == "zone" else "crossed", t.score * 100,
                  where, "alarm" if played else verdict)
         entry = {"time": now.isoformat(timespec="seconds"), "source": t.source, "label": t.label,
                  "kind": t.kind, "event_id": t.event_id, "camera": t.camera, "score": round(t.score, 3),
                  "direction": t.direction, "result": "played" if played else verdict,
-                 "speaker": self.player.speaker_status(snd.speaker)["name"] if played else None}
+                 "speaker": " + ".join(rang) if played else None}
         if self.overlay:
             self.overlay.flash(t.source)
-        self._send_to_dvr(t, entry)
+        self._send_to_dvr(snd.outputs, entry, now)
         self._remember(entry)
 
     def _check_camera(self) -> None:
@@ -429,12 +434,13 @@ class App:
         log.warning("camera offline: %s", why)
         verdict = "disarmed" if not (self.armed or self.cfg.health.offline_alarm_when_disarmed) else \
             ("muted" if self.snooze.is_active(datetime.now()) else "play")
-        played = False
+        s = self.cfg.health.offline_sound
+        played = bool(self.player.play("offline", s.sound, s.volume, s.mode, s.outputs)) if verdict == "play" else False
+        entry = {"time": datetime.now().isoformat(timespec="seconds"), "source": "camera",
+                 "result": f"offline: {why}" + (" (warning played)" if played else "")}
         if verdict == "play":
-            s = self.cfg.health.offline_sound
-            played = self.player.play("offline", s.sound, s.volume, s.mode, s.speaker)
-        self._remember({"time": datetime.now().isoformat(timespec="seconds"), "source": "camera",
-                        "result": f"offline: {why}" + (" (warning played)" if played else "")})
+            self._send_to_dvr(s.outputs, entry, datetime.now())
+        self._remember(entry)
 
     # MARK: settings (from the desktop app)
 
@@ -467,8 +473,8 @@ class App:
         with self.lock:
             return list(self.history)[::-1]
 
-    def test_custom(self, sound: str, volume: float, speaker: str) -> bool:
-        return self.player.play("test", sound, volume, "once", speaker)
+    def test_custom(self, sound: str, volume: float, outputs: list[str]) -> bool:
+        return bool(self.player.play("test", sound, volume, "once", outputs))
 
     # MARK: controls (control page)
 
@@ -479,6 +485,7 @@ class App:
                 self.snooze = Snooze()
             else:
                 self.player.stop()
+                self._end_dvr_alarm()
             log.info("%s (%s)", "armed" if on else "disarmed", by)
             self._save()
 
@@ -487,6 +494,7 @@ class App:
             self.snooze = Snooze(until_rearmed=True) if minutes is None else \
                 Snooze(until=datetime.now() + timedelta(minutes=minutes))
             self.player.stop()
+            self._end_dvr_alarm()
             log.info("muted %s", "until re-armed" if minutes is None else f"for {minutes} min")
             self._save()
 
@@ -495,6 +503,7 @@ class App:
             until = next_morning(datetime.now(), self.cfg.schedule)
             self.snooze = Snooze(until=until)
             self.player.stop()
+            self._end_dvr_alarm()
             log.info("muted until %s", until.strftime("%a %H:%M"))
             self._save()
             return until
@@ -511,17 +520,23 @@ class App:
             return self.dvr_error or "the DVR channel is off"
         log.info("DVR: test alarm")
         if self.overlay:
-            self.overlay.flash("line" if self.cfg.dvr.send_line else "zone")
+            self.overlay.flash("zone" if "dvr" in self.cfg.zone.sound.outputs else "line")
         self.onvif.trigger(lambda text: log.info("DVR test alarm: %s", text))
         return None
 
+    def _end_dvr_alarm(self) -> None:
+        if self.onvif:
+            self.onvif.events.end()
+
     def stop_sound(self) -> None:
         self.player.stop()
+        self._end_dvr_alarm()
         log.info("sound stopped")
 
     def test_sound(self, source: str) -> bool:
+        """The alarm's sound on its ticked speakers (the DVR has its own test)."""
         s = self._sound_for(source)
-        return self.player.play("test", s.sound, s.volume, "once", s.speaker)
+        return bool(self.player.play("test", s.sound, s.volume, "once", s.outputs))
 
     def status(self) -> dict:
         with self.lock:
@@ -535,14 +550,17 @@ class App:
                 "mute_until": self.snooze.until.isoformat(timespec="minutes") if self.snooze.until else None,
                 "mute_until_rearmed": self.snooze.until_rearmed,
                 "playing": sorted(self.player.playing),
-                "speaker": self.player.speaker_status(),
+                "speaker": self.player.speaker_status("usb"),
+                "outputs": {"laptop": self.player.speaker_status("laptop"), "usb": self.player.speaker_status("usb")},
                 "mqtt": self.mqtt.connected,
                 "frigate": self.frigate_available,
                 "camera": dict(self.camera, name=self.cfg.frigate.camera or "all"),
                 "zone": {"enabled": z.enabled, "name": z.name, "sound": NAMES.get(z.sound.sound), "rule": z.rule,
+                         "outputs": z.sound.outputs,
                          "shape_error": self.zone_shape_error if z.rule != "feet" else None},
                 "line": {"enabled": ln.enabled, "zones": [ln.zone_a, ln.zone_b], "direction": ln.direction,
-                         "sound": NAMES.get(ln.sound.sound)},
+                         "sound": NAMES.get(ln.sound.sound), "outputs": ln.sound.outputs},
+                "offline_outputs": self.cfg.health.offline_sound.outputs,
                 "schedule": {"enabled": self.cfg.schedule.enabled, "arm_at": self.cfg.schedule.arm_at,
                              "disarm_at": self.cfg.schedule.disarm_at},
                 "history": list(self.history)[-40:][::-1],
@@ -554,7 +572,7 @@ class App:
         d = self.cfg.dvr
         out = {"enabled": d.enabled, "running": self.onvif is not None, "error": self.dvr_error,
                "overlay": d.overlay, "overlay_error": self.overlay.error if self.overlay else None,
-               "send_zone": d.send_zone, "send_line": d.send_line, "subscribers": 0, "alarm": False, "problems": [],
+               "subscribers": 0, "alarm": False, "problems": [],
                "picture_warning": self.watchdog.warning() if self.watchdog and d.watchdog else None}
         if self.onvif:
             ev = self.onvif.events

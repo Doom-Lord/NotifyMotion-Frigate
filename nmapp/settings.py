@@ -25,6 +25,7 @@ TRAY_DESKTOP = AUTOSTART / "notifymotion-tray.desktop"
 APP_DESKTOP = AUTOSTART / "notifymotion-app.desktop"
 MODES = [("once", "Play once"), ("twice", "Play twice"), ("loop", "Loop until Stop")]
 DIRECTIONS = [("both", "Both ways"), ("a_to_b", "A → B"), ("b_to_a", "B → A")]
+OUTPUT_TICKS = [("laptop", "Laptop"), ("usb", "UGREEN USB"), ("dvr", "DVR Beep")]
 ZONE_RULES = [("feet", "Feet inside"), ("legs", "Legs inside"), ("any", "Any overlap")]
 PAGES = [("general", "General", "preferences-system-symbolic"), ("camera", "Camera", "camera-web-symbolic"),
          ("detection", "Detection", "find-location-symbolic"), ("alarm", "Alarm", "audio-speakers-symbolic"),
@@ -304,6 +305,47 @@ class SettingsWindow(Adw.Window):
             opts.append((s["name"], s["description"] or s["name"]))
         return opts
 
+    def sink_combo(self, grp, title, path, default_label, resolved_key):
+        """A sound-card choice; a setting that is part of a name (like "usb") shows what it matches now."""
+        spk = self.speakers
+        cur = self._get(path)
+        opts = self.speaker_options(default_label)
+        if cur and cur not in [v for v, _ in opts]:
+            match = next((x["description"] for x in spk.get("sinks", []) if x["name"] == spk.get(resolved_key)), None)
+            opts.append((cur, f"Name containing “{cur}”" + (f": {match}" if match else ": not connected")))
+        return self.combo(grp, title, path, opts)
+
+    def test_output(self, grp, output):
+        b = Gtk.Button(label="Test", valign=Gtk.Align.CENTER, css_classes=["flat"])
+        if output == "dvr":
+            b.connect("clicked", lambda *_: run_async(self.api.dvr_test,
+                                                      done=lambda _r: self.toast("Test alarm sent to the DVR"),
+                                                      error=lambda e: self.toast(f"Not sent: {e}", 6)))
+        else:
+            b.connect("clicked", lambda *_: run_async(self.api.test, None, "bell-ding", 0.8, [output],
+                                                      error=lambda e: self.toast(f"Could not play: {e}")))
+        grp.set_header_suffix(b)
+
+    def output_ticks(self, grp, path):
+        """Rings on: [ ] Laptop [ ] UGREEN USB [ ] DVR Beep, for the alarm whose outputs are at `path`."""
+        row = Adw.ActionRow(title="Rings on")
+        chosen = set(self._get(path))
+
+        def note():
+            row.set_subtitle("" if self._get(path) else "Nothing ticked: the alarm is only logged")
+        for key, label in OUTPUT_TICKS:
+            c = Gtk.CheckButton(label=label, active=key in chosen, valign=Gtk.Align.CENTER)
+
+            def toggled(w, key=key):
+                on = set(self._get(path)) - {key} | ({key} if w.get_active() else set())
+                self._set(path, [k for k, _ in OUTPUT_TICKS if k in on])
+                note()
+            c.connect("toggled", toggled)
+            row.add_suffix(c)
+        note()
+        grp.add(row)
+        return row
+
     # MARK: pages
 
     def build(self) -> None:
@@ -447,41 +489,71 @@ class SettingsWindow(Adw.Window):
                              selected=list(SOUNDS).index(self._get(path + ["sound"])))
         sound.connect("notify::selected", lambda w, _p: self._set(path + ["sound"], SOUNDS[w.get_selected()]))
         test = Gtk.Button(icon_name="media-playback-start-symbolic", valign=Gtk.Align.CENTER,
-                          tooltip_text="Play it now on its speaker", css_classes=["flat"])
+                          tooltip_text="Play it now on its ticked speakers", css_classes=["flat"])
 
         def play(*_):
             s = self._get(path)
-            run_async(self.api.test, None, s["sound"], s["volume"], s["speaker"],
+            speakers = [o for o in s["outputs"] if o != "dvr"]
+            if not speakers:
+                self.toast("Tick Laptop or UGREEN USB to hear it")
+                return
+            run_async(self.api.test, None, s["sound"], s["volume"], speakers,
                       error=lambda e: self.toast(f"Could not play: {e}"))
         test.connect("clicked", play)
         sound.add_suffix(test)
         grp.add(sound)
         self.volume(grp, "Volume", path + ["volume"])
         self.combo(grp, "Play", path + ["mode"], MODES)
-        self.combo(grp, "Speaker", path + ["speaker"], self.speaker_options("The alarm speaker"))
+        self.output_ticks(grp, path + ["outputs"])
 
     def _page_alarm(self, page):
+        # the three outputs: what each is and its settings; each alarm below ticks which of them it rings on
+        usb = Adw.PreferencesGroup(title="Output 1 · UGREEN USB", description=self._output_state("usb"))
+        page.add(usb)
+        self.test_output(usb, "usb")
+        self.sink_combo(usb, "Sound card", ["audio", "speaker"], "System default output", "resolved")
+        self.spin(usb, "Volume", ["audio", "sink_volume"], 0, 150, 5,
+                  subtitle="% set before every alarm (0 = leave it alone)", as_int=True)
+        self.switch(usb, "If it is unplugged, ring on the laptop instead", ["audio", "usb_fallback"],
+                    subtitle="Otherwise its alarms are silent while it is unplugged")
+
+        lap = Adw.PreferencesGroup(title="Output 2 · Laptop Speakers", description=self._output_state("laptop"))
+        page.add(lap)
+        self.test_output(lap, "laptop")
+        self.sink_combo(lap, "Sound card", ["audio", "laptop_speaker"], "System default output", "laptop")
+        self.spin(lap, "Volume during an alarm", ["audio", "laptop_volume"], 0, 150, 5,
+                  subtitle="%, unmuted, then put back as it was (0 = leave the volume alone)", as_int=True)
+
+        d = (self.app.status or {}).get("dvr") or {}
+        if not (self.cfg.get("dvr") or {}).get("enabled"):
+            text = "Off: turn on the DVR channel on the DVR tab"
+        elif d.get("running"):
+            n = d.get("subscribers", 0)
+            text = f"{n} DVR subscribed" if n else "Running; no DVR has subscribed yet"
+        else:
+            text = "Set up on the DVR tab"
+        dvr = Adw.PreferencesGroup(title="Output 3 · DVR Beep", description=text)
+        page.add(dvr)
+        self.test_output(dvr, "dvr")
+
         for key, title in (("zone", "Zone alarm"), ("line", "Line alarm")):
             g = Adw.PreferencesGroup(title=title)
             page.add(g)
             self._sound_rows(g, [key, "sound"])
-        s = Adw.PreferencesGroup(title="Alarm speaker",
-                                 description="If it is unplugged, alarms play on the default output, and move back "
-                                             "when it returns.")
+        s = Adw.PreferencesGroup(title="Playing")
         page.add(s)
-        spk = self.speakers
-        cur = self.cfg["audio"]["speaker"]
-        opts = self.speaker_options("System default output")
-        if cur and cur not in [v for v, _ in opts]:
-            match = next((x["description"] for x in spk.get("sinks", []) if x["name"] == spk.get("resolved")), None)
-            opts.append((cur, f"Name containing “{cur}”" + (f": {match}" if match else ": not connected")))
-        self.combo(s, "Speaker", ["audio", "speaker"], opts)
-        self.spin(s, "Speaker volume", ["audio", "sink_volume"], 0, 150, 5,
-                  subtitle="% set before every alarm (0 = leave it alone)", as_int=True)
         self.spin(s, "Silent lead-in", ["audio", "lead_in_ms"], 0, 3000, 50,
                   subtitle="ms, so a sleeping USB card doesn't cut off the start", as_int=True)
         self.switch(s, "One alarm at a time", ["audio", "one_alarm_at_a_time"])
         self.spin(s, "Loop stops after", ["audio", "loop_max_seconds"], 5, 3600, 5, subtitle="seconds (safety limit)")
+
+    def _output_state(self, output: str) -> str:
+        st = ((self.app.status or {}).get("outputs") or {}).get(output)
+        if not st:
+            return ""
+        if output == "usb" and not st["connected"]:
+            return f"Unplugged: its alarms ring on {st['name']}"
+        return st["name"]
 
     def _page_dvr(self, page):
         d = self.cfg.get("dvr")
@@ -509,10 +581,10 @@ class SettingsWindow(Adw.Window):
         self.entry(g, "User name", ["dvr", "username"])
         self.entry(g, "Password", ["dvr", "password"], password=True)
 
-        s = Adw.PreferencesGroup(title="Raise the DVR's alarm for")
+        s = Adw.PreferencesGroup(title="DVR Beep",
+                                 description="The alarms with DVR Beep ticked (Alarm tab, and Camera offline on the "
+                                             "Camera tab) raise the DVR's alarm. Mute and Stop end it.")
         page.add(s)
-        self.switch(s, "Line crossing", ["dvr", "send_line"], subtitle="Needs the crossing line on (Detection)")
-        self.switch(s, "Zone", ["dvr", "send_zone"])
         self.switch(s, "Also when NotifyMotion is disarmed", ["dvr", "when_disarmed"],
                     subtitle="The DVR's own arming schedule then decides whether it beeps")
 

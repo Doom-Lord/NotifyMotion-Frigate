@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""config.toml: Frigate connection, speaker, zone, line, control page, health, schedule.
+"""config.toml: Frigate connection, outputs (laptop speakers, UGREEN USB, DVR beep), zone, line, control page,
+health, schedule.
 Tolerant like the Mac app's settings.json: a missing or bad key takes its default (and is logged)."""
 from __future__ import annotations
 
@@ -27,6 +28,8 @@ def _warn(text: str) -> None:
 VEHICLES = frozenset({"car", "motorcycle", "bus", "truck"})
 MODES = ("once", "twice", "loop")
 DIRECTIONS = ("both", "a_to_b", "b_to_a")
+OUTPUTS = ("laptop", "usb", "dvr")    # where an alarm rings: the laptop's speakers, the UGREEN USB card, the DVR
+SPEAKERS = ("laptop", "usb")
 SOUNDS = ("soft-chime", "doorbell", "triple-beep", "urgent-beep", "siren-sweep", "bell-ding", "gentle-ping",
           "modern-buzzer")
 
@@ -48,7 +51,7 @@ class SoundCfg:
     sound: str = "siren-sweep"
     volume: float = 0.8          # 0..1, the alarm's own loudness (the card's volume is audio.sink_volume)
     mode: str = "twice"          # once | twice | loop (until Stop, at most audio.loop_max_seconds)
-    speaker: str = ""            # "" = audio.speaker
+    outputs: list[str] = field(default_factory=lambda: ["usb"])   # any of OUTPUTS; [] = only logged
 
 
 @dataclass
@@ -72,7 +75,7 @@ class LineCfg:
     objects: list[str] = field(default_factory=lambda: ["person"])
     min_score: float = 0.0
     cooldown_seconds: float = 10.0
-    sound: SoundCfg = field(default_factory=lambda: SoundCfg(sound="doorbell", mode="once"))
+    sound: SoundCfg = field(default_factory=lambda: SoundCfg(sound="doorbell", mode="once", outputs=["usb", "dvr"]))
     points: list[float] = field(default_factory=list)   # x1, y1, x2, y2 (0..1) as drawn in the app
     strip: float = 0.04                                  # width of each strip, fraction of the picture height
 
@@ -91,8 +94,11 @@ class FrigateCfg:
 
 @dataclass
 class AudioCfg:
-    speaker: str = "usb"         # PipeWire sink: exact name, or part of its name/description; "" = default output
-    sink_volume: int = 100       # set on the speaker (and unmuted) before each alarm, percent; 0 = leave it
+    speaker: str = "usb"         # the UGREEN USB card's PipeWire sink: exact name, or part of its name/description
+    sink_volume: int = 100       # set on the USB card (and unmuted) before each alarm, percent; 0 = leave it
+    usb_fallback: bool = True    # the USB card is unplugged: its alarms ring on the laptop's speakers instead
+    laptop_speaker: str = "pci"  # the laptop's own sound card, like `speaker`; matching nothing = the default output
+    laptop_volume: int = 80      # set on the laptop (and unmuted) for an alarm, then put back; 0 = leave the volume
     lead_in_ms: int = 300        # silence before each tone, so a sleeping USB card doesn't clip the start
     one_alarm_at_a_time: bool = False
     loop_max_seconds: float = 120.0
@@ -126,8 +132,6 @@ class DvrCfg:
     rtsp_port: int = 8554             # Frigate's RTSP restream port
     relay: bool = True                # the DVR gets the picture from NotifyMotion's own RTSP server (relay_port)
     relay_port: int = 8556            # that server's port (the Hikvision monitor said No Link with go2rtc's)
-    send_zone: bool = False           # the zone alarm also goes to the DVR
-    send_line: bool = True            # the crossing line goes to the DVR
     when_disarmed: bool = True        # send even when NotifyMotion is disarmed (the DVR has its own arming)
     overlay: bool = True              # draw the zone and the line on the DVR's picture (Frigate draws the boxes)
     overlay_file: str = "~/frigate/config/notifymotion/dvr_overlay.png"   # /config/... inside Frigate
@@ -186,14 +190,29 @@ def _clock(v: str) -> bool:
     return bool(re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", v))
 
 
-def _sound(t: dict, d: SoundCfg, where: str) -> SoundCfg:
+def _valid_outputs(v: list) -> bool:
+    return all(x in OUTPUTS for x in v) and len(set(v)) == len(v)
+
+
+def _old_outputs(t: dict, usb_spec: str, to_dvr: bool) -> list[str]:
+    """outputs for a config from before them: the one `speaker` (empty = the USB card), plus the DVR when the old
+    dvr.send_zone / send_line said so."""
+    sp = t.get("speaker", "") if isinstance(t.get("speaker", ""), str) else ""
+    out = ["usb"] if not sp or sp == usb_spec or "usb" in sp.casefold() else ["laptop"]
+    return out + (["dvr"] if to_dvr else [])
+
+
+def _sound(t: dict, d: SoundCfg, where: str, old: list[str] | None = None) -> SoundCfg:
+    """`old`: the outputs to use when the table has none (a config written before outputs existed)."""
     if not isinstance(t, dict):
         return d
+    outputs = d.outputs if "outputs" in t or old is None or not t else old
+    outputs = _take(t, "outputs", list(outputs), where, _valid_outputs)
     return SoundCfg(
         sound=_take(t, "sound", d.sound, where, lambda v: v in SOUNDS),
         volume=_take(t, "volume", d.volume, where, lambda v: 0 <= v <= 1),
         mode=_take(t, "mode", d.mode, where, lambda v: v in MODES),
-        speaker=_take(t, "speaker", d.speaker, where),
+        outputs=[o for o in OUTPUTS if o in outputs],
     )
 
 
@@ -228,10 +247,15 @@ def _parse(raw: dict) -> Config:
     c.audio = AudioCfg(
         speaker=_take(a, "speaker", d.speaker, "audio"),
         sink_volume=_take(a, "sink_volume", d.sink_volume, "audio", lambda v: 0 <= v <= 150),
+        usb_fallback=_take(a, "usb_fallback", d.usb_fallback, "audio"),
+        laptop_speaker=_take(a, "laptop_speaker", d.laptop_speaker, "audio"),
+        laptop_volume=_take(a, "laptop_volume", d.laptop_volume, "audio", lambda v: 0 <= v <= 150),
         lead_in_ms=_take(a, "lead_in_ms", d.lead_in_ms, "audio", lambda v: 0 <= v <= 3000),
         one_alarm_at_a_time=_take(a, "one_alarm_at_a_time", d.one_alarm_at_a_time, "audio"),
         loop_max_seconds=_take(a, "loop_max_seconds", d.loop_max_seconds, "audio", lambda v: 5 <= v <= 3600),
     )
+    old_dvr = _section(raw, "dvr")      # dvr.send_zone / send_line: before outputs, the DVR was chosen there
+    usb = c.audio.speaker
     z, d = _section(raw, "zone"), c.zone
     c.zone = ZoneCfg(
         enabled=_take(z, "enabled", d.enabled, "zone"),
@@ -242,7 +266,8 @@ def _parse(raw: dict) -> Config:
         rearm_after_empty_seconds=_take(z, "rearm_after_empty_seconds", d.rearm_after_empty_seconds, "zone",
                                         lambda v: v >= 0),
         rule=_take(z, "rule", d.rule, "zone", lambda v: v in ("feet", "legs", "any")),
-        sound=_sound(z.get("sound", {}), d.sound, "zone.sound"),
+        sound=_sound(z.get("sound", {}), d.sound, "zone.sound",
+                     _old_outputs(z.get("sound", {}), usb, old_dvr.get("send_zone") is True)),
     )
     ln, d = _section(raw, "line"), c.line
     c.line = LineCfg(
@@ -253,7 +278,8 @@ def _parse(raw: dict) -> Config:
         objects=_take(ln, "objects", d.objects, "line", bool),
         min_score=_take(ln, "min_score", d.min_score, "line", lambda v: 0 <= v <= 1),
         cooldown_seconds=_take(ln, "cooldown_seconds", d.cooldown_seconds, "line", lambda v: v >= 0),
-        sound=_sound(ln.get("sound", {}), d.sound, "line.sound"),
+        sound=_sound(ln.get("sound", {}), d.sound, "line.sound",
+                     _old_outputs(ln.get("sound", {}), usb, old_dvr.get("send_line", True) is True)),
         points=_take(ln, "points", d.points, "line",
                      lambda v: len(v) in (0, 4) and all(isinstance(x, (int, float)) and 0 <= x <= 1 for x in v)),
         strip=_take(ln, "strip", d.strip, "line", lambda v: 0.005 <= v <= 0.3),
@@ -274,7 +300,8 @@ def _parse(raw: dict) -> Config:
     c.health = HealthCfg(
         offline_after_seconds=_take(h, "offline_after_seconds", d.offline_after_seconds, "health", lambda v: v >= 15),
         offline_alarm_when_disarmed=_take(h, "offline_alarm_when_disarmed", d.offline_alarm_when_disarmed, "health"),
-        offline_sound=_sound(h.get("offline_sound", {}), d.offline_sound, "health.offline_sound"),
+        offline_sound=_sound(h.get("offline_sound", {}), d.offline_sound, "health.offline_sound",
+                             _old_outputs(h.get("offline_sound", {}), usb, False)),
     )
     s, d = _section(raw, "schedule"), c.schedule
     c.schedule = ScheduleCfg(
@@ -292,8 +319,6 @@ def _parse(raw: dict) -> Config:
         rtsp_port=_take(v, "rtsp_port", d.rtsp_port, "dvr", lambda x: 0 < x < 65536),
         relay=_take(v, "relay", d.relay, "dvr"),
         relay_port=_take(v, "relay_port", d.relay_port, "dvr", lambda x: 1024 <= x < 65536),
-        send_zone=_take(v, "send_zone", d.send_zone, "dvr"),
-        send_line=_take(v, "send_line", d.send_line, "dvr"),
         when_disarmed=_take(v, "when_disarmed", d.when_disarmed, "dvr"),
         overlay=_take(v, "overlay", d.overlay, "dvr"),
         overlay_file=_take(v, "overlay_file", d.overlay_file, "dvr", lambda x: x.endswith(".png")),
@@ -392,10 +417,14 @@ api_url = "http://127.0.0.1:5000"   # Frigate's local API (camera health, thumbn
 ui_url = ""                         # Frigate link on the control page; empty = https://<this laptop>:8971
 camera = "hikvision"                # empty = every camera
 
+# Three outputs an alarm can ring on (each alarm ticks them in its `outputs`): "laptop" (the laptop's speakers),
+# "usb" (the UGREEN USB card) and "dvr" (the DVR's beep, see [dvr]).
 [audio]
 speaker = "usb"          # the UGREEN card: exact PipeWire sink name or part of it (notifymotion --speakers lists them)
-                         # if it is missing, alarms play on the default output (the laptop's speaker)
 sink_volume = 100        # the card's volume, set (and unmuted) before every alarm; 0 = leave it alone
+usb_fallback = true      # the UGREEN card is unplugged: its alarms ring on the laptop's speakers instead
+laptop_speaker = "pci"   # the laptop's own sound card, like `speaker`; matching nothing = the default output
+laptop_volume = 80       # set (and unmuted) for an alarm, then put back as it was; 0 = leave the volume alone
 lead_in_ms = 300         # silence before each tone so a sleeping USB card doesn't cut off the start
 one_alarm_at_a_time = false
 loop_max_seconds = 120
@@ -415,7 +444,7 @@ rule = "feet"                 # feet (Frigate's test) | legs (bottom 40 % of the
 sound = "siren-sweep"
 volume = 0.8
 mode = "twice"
-speaker = ""                  # empty = audio.speaker
+outputs = ["usb"]             # any of "laptop", "usb", "dvr"
 
 # The crossing line = two thin Frigate zones drawn side by side along the line.
 # Entering line_a then line_b is a crossing A -> B.
@@ -432,7 +461,7 @@ cooldown_seconds = 10
 sound = "doorbell"
 volume = 0.8
 mode = "once"
-speaker = ""
+outputs = ["usb", "dvr"]
 
 # Control page for your phone: http://<this laptop's IP>:8090
 [web]
@@ -451,7 +480,7 @@ offline_alarm_when_disarmed = false
 sound = "triple-beep"
 volume = 0.6
 mode = "twice"
-speaker = ""
+outputs = ["usb"]
 
 # Arm and disarm automatically at these times (you can still change it by hand in between).
 [schedule]
@@ -460,7 +489,8 @@ arm_at = "22:00"
 disarm_at = "06:30"
 
 # DVR channel: add this laptop to your DVR as an ONVIF camera (port below, this username / password);
-# the DVR's Motion alarm (its beep) follows NotifyMotion. Picture: Frigate's go2rtc stream `stream`.
+# the DVR's Motion alarm (its beep) rings for the alarms with "dvr" in their outputs. Picture: Frigate's go2rtc
+# stream `stream`.
 [dvr]
 enabled = false
 port = 8080
@@ -470,8 +500,6 @@ stream = "hikvision_dvr"
 rtsp_port = 8554
 relay = true            # the DVR's picture comes from NotifyMotion's own RTSP server on relay_port
 relay_port = 8556
-send_zone = false
-send_line = true
 when_disarmed = true
 overlay = true          # zone + line on the DVR's picture (Frigate draws the boxes)
 overlay_file = "~/frigate/config/notifymotion/dvr_overlay.png"
