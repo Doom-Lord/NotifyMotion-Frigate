@@ -10,7 +10,6 @@ import json
 import logging
 import os
 import re
-import secrets
 import signal
 import threading
 import time
@@ -154,11 +153,6 @@ class Handler(BaseHTTPRequestHandler):
             app.unmute()
         elif path == "/api/stop":
             app.stop_sound()
-        elif path == "/api/dvr/test":
-            err = app.dvr_test()
-            if err:
-                self._json({"error": err}, 409)
-                return
         elif path == "/api/config":
             self._save_config(body)
             return
@@ -189,15 +183,6 @@ class Handler(BaseHTTPRequestHandler):
         new = parse(body, warnings)
         if new.web.enabled and not new.web.password:
             self._json({"error": "The control page needs a password."}, 400)
-            return
-        if new.dvr.enabled and not new.dvr.password:
-            new.dvr.password = secrets.token_urlsafe(9)  # a DVR takes any password; the app shows it
-        if new.dvr.enabled and new.web.enabled and new.dvr.port == new.web.port:
-            self._json({"error": f"The DVR port can't be the control page's port ({new.web.port})."}, 400)
-            return
-        if new.dvr.enabled and new.dvr.relay and new.dvr.relay_port in (
-                new.dvr.port, new.dvr.rtsp_port, new.web.port if new.web.enabled else None):
-            self._json({"error": f"The DVR's RTSP port ({new.dvr.relay_port}) is already used by another part."}, 400)
             return
         try:
             save(new, self.app.cfg.path)
@@ -270,8 +255,8 @@ section h2{font-size:13px;color:var(--dim);margin:0 0 8px;text-transform:upperca
 let S={};const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const DIR={a_to_b:'A → B',b_to_a:'B → A'};
-const RES={'played':'alarm played','disarmed':'disarmed: silent','muted':'muted: silent','already playing':'already ringing','another zone is playing':'another alarm ringing','DVR only':'DVR beep only','no speaker':'nothing ticked'};
-const OUT={laptop:'Laptop',usb:'UGREEN',dvr:'DVR'};const outs=o=>(o||[]).map(x=>OUT[x]).join(' + ')||'nothing';
+const RES={'played':'alarm played','disarmed':'disarmed: silent','muted':'muted: silent','already playing':'already ringing','another zone is playing':'another alarm ringing','no speaker':'nothing ticked'};
+const OUT={laptop:'Laptop',usb:'UGREEN'};const outs=o=>(o||[]).map(x=>OUT[x]).join(' + ')||'nothing';
 function when(t){const d=new Date(t),n=new Date();const hm=d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
 return d.toDateString()===n.toDateString()?hm:d.toLocaleDateString([], {day:'numeric',month:'short'})+' '+hm}
 function kv(k,v,c){return `<div class="kv"><span>${esc(k)}</span><span class="${c||''}">${esc(v)}</span></div>`}
@@ -289,16 +274,13 @@ function render(s){S=s;const st=$('state');
  h+=kv('Event link (MQTT)',s.mqtt?'connected':'disconnected',s.mqtt?'ok':'bad');
  h+=kv('UGREEN USB',sp.connected?sp.name:'UNPLUGGED → '+sp.name,sp.connected?'ok':'bad');
  if(lp)h+=kv('Laptop speakers',lp.connected?lp.name:'NOT FOUND → '+lp.name,lp.connected?'ok':'warn');
- const d=s.dvr||{};
- if(d.enabled)h+=kv('DVR channel',d.warning?'problem':d.subscribers+(d.subscribers===1?' DVR':' DVRs')+' subscribed',d.warning?'bad':'ok');
- if(d.warning)h+=kv('',d.warning,'warn');
  if(s.schedule.enabled)h+=kv('Schedule','arms '+s.schedule.arm_at+', disarms '+s.schedule.disarm_at);
  $('health').innerHTML=h;
  $('hist').innerHTML=s.history.length?s.history.map(e=>{
   if(e.source==='camera')return `<div class="ev"><span class="ph">camera</span><div>${esc(e.result)}<small>${esc(when(e.time))}</small></div></div>`;
   const what=e.source==='zone'?`${esc(e.label)} in ${esc(s.zone.name)}`:`${esc(e.label)} crossed ${esc(DIR[e.direction]||'')}`;
   const img=e.event_id?`<a href="/api/snapshot/${encodeURIComponent(e.event_id)}" target="_blank"><img loading="lazy" src="/api/thumb/${encodeURIComponent(e.event_id)}" alt=""></a>`:'<span class="ph"></span>';
-  return `<div class="ev">${img}<div>${what} · ${Math.round(e.score*100)}%<small>${esc(when(e.time))} · ${esc(RES[e.result]||e.result)}${e.speaker?' on '+esc(e.speaker):''}${e.dvr?' · DVR: '+esc(e.dvr):''}</small></div></div>`}).join(''):'<small style="color:var(--dim)">None yet</small>';
+  return `<div class="ev">${img}<div>${what} · ${Math.round(e.score*100)}%<small>${esc(when(e.time))} · ${esc(RES[e.result]||e.result)}${e.speaker?' on '+esc(e.speaker):''}</small></div></div>`}).join(''):'<small style="color:var(--dim)">None yet</small>';
 }
 async function post(p,b){try{const r=await fetch(p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});
  if(!r.ok)throw new Error((await r.json()).error||r.status);render(await r.json());$('err').textContent=''}catch(e){$('err').textContent='Failed: '+e.message}}

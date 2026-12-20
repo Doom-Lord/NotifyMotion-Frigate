@@ -130,8 +130,6 @@ class Tray:
             icon, tip, head = "notifymotion-armed-symbolic", "NotifyMotion: armed", "Armed"
         if st and not st["speaker"]["connected"]:
             tip += f"\nSpeaker missing: playing on {st['speaker']['name']}"
-        if st and (st.get("dvr") or {}).get("warning"):
-            tip += f"\nDVR: {st['dvr']['warning']}"
         if st and st["camera"].get("online") is False:
             tip += f"\nCamera {st['camera']['name']} offline"
             icon = "dialog-warning-symbolic" if st["armed"] else icon

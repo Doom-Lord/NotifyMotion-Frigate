@@ -8,7 +8,6 @@ import logging
 import os
 import threading
 import time
-import urllib.error
 import urllib.request
 from collections import deque
 from datetime import datetime, timedelta
@@ -19,12 +18,7 @@ from .alarm import Snooze, decide
 from .audio import NAMES, SoundPlayer
 from .config import Config, SoundCfg, pick_camera
 from .mqtt import Subscriber
-from .dvr_overlay import DvrOverlay
-from .dvr_watchdog import DvrWatchdog
 from .geometry import parse_coords
-from .onvif import OnvifServer, StreamInfo, lan_address
-from .rtsp_relay import RtspRelay
-from .rtsp_server import RTSPServer
 from .rules import Rules, Trigger
 
 log = logging.getLogger("notifymotion")
@@ -41,16 +35,6 @@ def _write_json(path: Path, data) -> None:
     with open(tmp, "w") as fh:
         json.dump(data, fh)
     os.replace(tmp, path)
-
-
-def _dvr_server(c: Config) -> tuple:
-    d = c.dvr
-    return (d.enabled, d.port, d.username, d.password, d.stream, d.rtsp_port, d.relay, d.relay_port)
-
-
-def dvr_stream_port(d) -> int:
-    """The RTSP port the DVR is sent to: NotifyMotion's relay, or Frigate's go2rtc."""
-    return d.relay_port if d.relay else d.rtsp_port
 
 
 MORNING = "07:00"     # "mute until morning" without a schedule
@@ -71,27 +55,6 @@ def in_window(now: datetime, start: str, end: str) -> bool:
         return int(h) * 60 + int(m)
     t, a, b = now.hour * 60 + now.minute, mins(start), mins(end)
     return a <= t < b if a <= b else (t >= a or t < b)
-
-
-DVR_SUBSCRIBE_GRACE = 120.0   # s after starting before "no DVR subscribed" counts as a problem
-
-
-def dvr_warning(st: dict, up_seconds: float) -> str | None:
-    """One line on what is wrong with the DVR channel (for banners, the tray and the phone page); None when fine."""
-    if not st.get("enabled"):
-        return None
-    if not st.get("running"):
-        return f"The DVR channel isn't running: {st.get('error') or 'restart the service'}"
-    if st.get("problems"):
-        text = "; ".join(st["problems"])
-        return text[:1].upper() + text[1:]
-    if st.get("subscribers", 0) == 0 and up_seconds >= DVR_SUBSCRIBE_GRACE:
-        return "No DVR is subscribed to the alarm: check the DVR's camera settings and its IP address"
-    if st.get("picture_warning"):
-        return st["picture_warning"]
-    if st.get("overlay") and st.get("overlay_error"):
-        return f"DVR picture overlay: {st['overlay_error']}"
-    return None
 
 
 class App:
@@ -116,12 +79,6 @@ class App:
         self.started_at = datetime.now()
         self._load()
         p = cfg.frigate.topic_prefix
-        self.onvif: OnvifServer | None = None
-        self.dvr_error: str | None = None
-        self.overlay: DvrOverlay | None = None
-        self.watchdog: DvrWatchdog | None = None
-        self.rtsp: RTSPServer | None = None
-        self.relay: RtspRelay | None = None
         self.mqtt = Subscriber(cfg.frigate.mqtt_host, cfg.frigate.mqtt_port, [f"{p}/events", f"{p}/available"],
                                self.on_message, None, cfg.frigate.mqtt_username, cfg.frigate.mqtt_password)
 
@@ -140,7 +97,6 @@ class App:
         try:
             lines = (self.state_dir / "history.jsonl").read_text().splitlines()
             self._history_lines = len(lines)
-            by_id: dict[int, dict] = {}
             for line in lines[-HISTORY_MAX * 3 // 2:]:
                 try:
                     e = json.loads(line)
@@ -148,13 +104,10 @@ class App:
                     continue
                 if not isinstance(e, dict):
                     continue
-                if "patch" in e:                 # a later change to an entry (e.g. the DVR's answer)
-                    if isinstance(e["patch"], dict) and e.get("id") in by_id:
-                        by_id[e["id"]].update(e["patch"])
+                if "patch" in e:                 # an old change to an entry (the DVR's answer): not used now
                     continue
                 self.history.append(e)
                 if isinstance(e.get("id"), int):
-                    by_id[e["id"]] = e
                     self._next_id = max(self._next_id, e["id"] + 1)
         except OSError:
             pass
@@ -173,12 +126,6 @@ class App:
         self._next_id += 1
         self.history.append(entry)
         self._append_history(entry)
-
-    def _amend(self, entry: dict, **changes) -> None:
-        """Change an entry already in the history, in memory and on disk (call with self.lock held)."""
-        entry.update(changes)
-        if "id" in entry:
-            self._append_history({"id": entry["id"], "patch": changes})
 
     def _append_history(self, line: dict) -> None:
         try:
@@ -203,7 +150,6 @@ class App:
                  if self.cfg.line.enabled else "off",
                  "armed" if self.armed else "disarmed")
         self.player.start()
-        self._start_dvr()
         self.mqtt.start()
         if self.cfg.schedule.enabled:
             self._schedule_last = in_window(datetime.now(), self.cfg.schedule.arm_at, self.cfg.schedule.disarm_at)
@@ -212,7 +158,6 @@ class App:
     def stop(self) -> None:
         self._stop.set()
         self.mqtt.stop()
-        self._stop_dvr()
         self.player.close()
 
     def _loop(self) -> None:
@@ -303,77 +248,6 @@ class App:
             for t in triggers:
                 self._trigger(t)
 
-    # MARK: DVR channel
-
-    def _start_dvr(self) -> None:
-        d = self.cfg.dvr
-        if not d.enabled:
-            return
-        self.overlay = DvrOverlay(self)
-        self.overlay.start()
-        self.watchdog = DvrWatchdog(self)
-        self.watchdog.start()
-        if d.relay:
-            rtsp = RTSPServer(d.relay_port, d.username, d.password)
-            try:
-                rtsp.start()
-            except OSError as e:
-                self.dvr_error = f"RTSP port {d.relay_port}: {e.strerror or e}"
-                log.error("DVR channel off: %s", self.dvr_error)
-                self._stop_dvr()
-                return
-            self.rtsp = rtsp
-            self.relay = RtspRelay(rtsp, f"rtsp://127.0.0.1:{d.rtsp_port}/{d.stream}")
-            self.relay.start()
-        stream = StreamInfo(rtsp_port=dvr_stream_port(d), rtsp_path="/" + d.stream)
-        srv = OnvifServer(d.port, d.username, d.password, stream, self._dvr_snapshot, name="NotifyMotion")
-        try:
-            srv.start()
-        except OSError as e:
-            srv.events.stop()
-            self.dvr_error = f"port {d.port}: {e.strerror or e}"
-            log.error("DVR channel off: %s", self.dvr_error)
-            self._stop_dvr()
-            return
-        self.onvif, self.dvr_error = srv, None
-
-    def _stop_dvr(self) -> None:
-        """Stop every part of the DVR channel that runs (at exit, or when one of its ports can't be had)."""
-        for part in ("onvif", "overlay", "watchdog", "relay", "rtsp"):
-            x = getattr(self, part)
-            if x:
-                x.stop()
-            setattr(self, part, None)
-
-    def _dvr_snapshot(self) -> bytes | None:
-        cam = self.cfg.frigate.camera or self._only_camera
-        if not cam:                             # all cameras, and Frigate has several (or isn't answering)
-            return None
-        try:
-            with urllib.request.urlopen(f"{self.cfg.frigate.api_url}/api/{cam}/latest.jpg?h=720", timeout=4) as r:
-                return r.read()
-        except (OSError, urllib.error.URLError):
-            return None
-
-    def _send_to_dvr(self, outputs: list[str], entry: dict, now: datetime) -> None:
-        """Raise the DVR's alarm when the alarm ticks "dvr" (not while muted; when disarmed, per when_disarmed)."""
-        d = self.cfg.dvr
-        if not self.onvif or "dvr" not in outputs:
-            return
-        if not (self.armed or d.when_disarmed):
-            entry["dvr"] = "not sent: disarmed"
-            return
-        if self.snooze.is_active(now):
-            entry["dvr"] = "not sent: muted"
-            return
-        entry["dvr"] = "sent"
-
-        def done(text: str) -> None:
-            with self.lock:
-                self._amend(entry, dvr=text)
-            log.info("DVR: %s", text)
-        self.onvif.trigger(done)
-
     def _sound_for(self, source: str) -> SoundCfg:
         return {"zone": self.cfg.zone.sound, "line": self.cfg.line.sound}.get(source, self.cfg.health.offline_sound)
 
@@ -384,7 +258,7 @@ class App:
         rang = self.player.play(t.source, snd.sound, snd.volume, snd.mode, snd.outputs) if verdict == "play" else []
         played = bool(rang)
         if verdict == "play" and not played:
-            verdict = "DVR only" if "dvr" in snd.outputs else "no speaker"
+            verdict = "no speaker"
         where = self.cfg.zone.name if t.source == "zone" else f"line {DIRECTION_TEXT.get(t.direction or '', '')}"
         log.info("%s %s (%.0f%%) %s: %s", t.label, "entered" if t.source == "zone" else "crossed", t.score * 100,
                  where, "alarm" if played else verdict)
@@ -392,9 +266,6 @@ class App:
                  "kind": t.kind, "event_id": t.event_id, "camera": t.camera, "score": round(t.score, 3),
                  "direction": t.direction, "result": "played" if played else verdict,
                  "speaker": " + ".join(rang) if played else None}
-        if self.overlay:
-            self.overlay.flash(t.source)
-        self._send_to_dvr(snd.outputs, entry, now)
         self._remember(entry)
 
     def _check_camera(self) -> None:
@@ -410,7 +281,7 @@ class App:
             fps = min(vals) if vals else None
             if fps is None:
                 err = f"Frigate has no camera named {cam}" if cam else "Frigate has no cameras"
-        except (OSError, ValueError, urllib.error.URLError) as e:
+        except (OSError, ValueError) as e:
             err = f"Frigate is not answering ({getattr(e, 'reason', e)})"
         now = time.monotonic()
         ok = fps is not None and fps > 0
@@ -439,8 +310,6 @@ class App:
         played = bool(self.player.play("offline", s.sound, s.volume, s.mode, s.outputs)) if verdict == "play" else False
         entry = {"time": datetime.now().isoformat(timespec="seconds"), "source": "camera",
                  "result": f"offline: {why}" + (" (warning played)" if played else "")}
-        if verdict == "play":
-            self._send_to_dvr(s.outputs, entry, datetime.now())
         self._remember(entry)
 
     # MARK: settings (from the desktop app)
@@ -452,8 +321,7 @@ class App:
         restart = (old.frigate.mqtt_host, old.frigate.mqtt_port, old.frigate.mqtt_username,
                    old.frigate.mqtt_password, old.frigate.topic_prefix) != \
                   (new.frigate.mqtt_host, new.frigate.mqtt_port, new.frigate.mqtt_username,
-                   new.frigate.mqtt_password, new.frigate.topic_prefix) or old.web != new.web \
-            or _dvr_server(old) != _dvr_server(new)
+                   new.frigate.mqtt_password, new.frigate.topic_prefix) or old.web != new.web
         with self.lock:
             self.cfg = new
             if self.rules.reconfigure(new.zone, new.line, new.frigate.camera):
@@ -464,8 +332,6 @@ class App:
             self._schedule_last = in_window(datetime.now(), new.schedule.arm_at, new.schedule.disarm_at) \
                 if new.schedule.enabled else None
             self._camera_ok_at = time.monotonic()
-        if self.overlay:
-            self.overlay.changed()
         threading.Thread(target=self._fetch_zone_shape, daemon=True).start()
         log.info("settings changed%s", ": restarting" if restart else "")
         return restart
@@ -486,7 +352,6 @@ class App:
                 self.snooze = Snooze()
             else:
                 self.player.stop()
-                self._end_dvr_alarm()
             log.info("%s (%s)", "armed" if on else "disarmed", by)
             self._save()
 
@@ -495,7 +360,6 @@ class App:
             self.snooze = Snooze(until_rearmed=True) if minutes is None else \
                 Snooze(until=datetime.now() + timedelta(minutes=minutes))
             self.player.stop()
-            self._end_dvr_alarm()
             log.info("muted %s", "until re-armed" if minutes is None else f"for {minutes} min")
             self._save()
 
@@ -504,7 +368,6 @@ class App:
             until = next_morning(datetime.now(), self.cfg.schedule)
             self.snooze = Snooze(until=until)
             self.player.stop()
-            self._end_dvr_alarm()
             log.info("muted until %s", until.strftime("%a %H:%M"))
             self._save()
             return until
@@ -515,27 +378,12 @@ class App:
             log.info("mute off")
             self._save()
 
-    def dvr_test(self) -> str | None:
-        """Raise the DVR's motion alarm once; → None, or why it can't."""
-        if not self.onvif:
-            return self.dvr_error or "the DVR channel is off"
-        log.info("DVR: test alarm")
-        if self.overlay:
-            self.overlay.flash("zone" if "dvr" in self.cfg.zone.sound.outputs else "line")
-        self.onvif.trigger(lambda text: log.info("DVR test alarm: %s", text))
-        return None
-
-    def _end_dvr_alarm(self) -> None:
-        if self.onvif:
-            self.onvif.events.end()
-
     def stop_sound(self) -> None:
         self.player.stop()
-        self._end_dvr_alarm()
         log.info("sound stopped")
 
     def test_sound(self, source: str) -> bool:
-        """The alarm's sound on its ticked speakers (the DVR has its own test)."""
+        """The alarm's sound on its ticked speakers."""
         s = self._sound_for(source)
         return bool(self.player.play("test", s.sound, s.volume, "once", s.outputs))
 
@@ -566,27 +414,4 @@ class App:
                              "disarm_at": self.cfg.schedule.disarm_at},
                 "history": list(self.history)[-40:][::-1],
                 "frigate_ui": self.cfg.frigate.ui_url,
-                "dvr": self._dvr_status(),
             }
-
-    def _dvr_status(self) -> dict:
-        d = self.cfg.dvr
-        out = {"enabled": d.enabled, "running": self.onvif is not None, "error": self.dvr_error,
-               "overlay": d.overlay, "overlay_error": self.overlay.error if self.overlay else None,
-               "subscribers": 0, "alarm": False, "problems": [],
-               "picture_warning": self.watchdog.warning() if self.watchdog and d.watchdog else None}
-        if self.onvif:
-            ev = self.onvif.events
-            with ev.cond:
-                out["subscribers"] = len(ev.subs)
-                out["alarm"] = ev.state
-            out["problems"] = ev.delivery_problems()
-            ip = lan_address() or "<this laptop>"
-            out["address"] = ip
-            out["onvif"] = f"{ip}:{d.port}"
-            out["stream"] = f"rtsp://{ip}:{dvr_stream_port(d)}/{d.stream}"
-            if self.rtsp:
-                out["viewers"] = self.rtsp.viewer_hosts
-                out["relay_error"] = self.relay.error if self.relay and not self.relay.connected else None
-        out["warning"] = dvr_warning(out, (datetime.now() - self.started_at).total_seconds())
-        return out

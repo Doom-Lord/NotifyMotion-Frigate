@@ -17,7 +17,7 @@ from unittest import mock
 
 from notifymotion import mqtt
 from notifymotion.alarm import Snooze, decide, next_play
-from notifymotion.app import dvr_warning, in_window, next_morning
+from notifymotion.app import in_window, next_morning
 from notifymotion.config import ScheduleCfg
 from notifymotion.audio import padded, resolve
 from notifymotion.config import DEFAULT_TOML, parse, pick_camera
@@ -58,18 +58,6 @@ class AlarmPolicy(unittest.TestCase):   # same cases as the Mac app's test_core
         self.assertEqual(next_morning(datetime(2026, 1, 2, 2, 0), off), datetime(2026, 1, 2, 7, 0))
         self.assertEqual(next_morning(datetime(2026, 1, 2, 7, 0), off), datetime(2026, 1, 3, 7, 0))
         self.assertEqual(next_morning(datetime(2026, 1, 1, 23, 10), on), datetime(2026, 1, 2, 6, 30))
-
-    def test_dvr_warning(self):
-        ok = {"enabled": True, "running": True, "subscribers": 1, "problems": [], "overlay": True}
-        self.assertIsNone(dvr_warning(ok, 999))
-        self.assertIsNone(dvr_warning({"enabled": False, "running": False}, 999))
-        self.assertIn("port 8080", dvr_warning(dict(ok, running=False, error="port 8080: in use"), 999))
-        self.assertEqual(dvr_warning(dict(ok, problems=["alarms can't reach 192.168.1.20: HTTP 500"]), 999),
-                         "Alarms can't reach 192.168.1.20: HTTP 500")
-        self.assertIsNone(dvr_warning(dict(ok, subscribers=0), 30))             # just started: give the DVR time
-        self.assertIn("No DVR is subscribed", dvr_warning(dict(ok, subscribers=0), 999))
-        self.assertIn("python3-cairo", dvr_warning(dict(ok, overlay_error="python3-cairo is not installed"), 999))
-        self.assertIsNone(dvr_warning(dict(ok, overlay=False, overlay_error="x"), 999))
 
 
 class ConfigTests(unittest.TestCase):
@@ -248,7 +236,7 @@ if __name__ == "__main__":
 
 
 class OutputsTests(unittest.TestCase):
-    """The three outputs: old configs carry over; the USB card falls back to the laptop; one playback per sink."""
+    """The two outputs: old configs carry over; the USB card falls back to the laptop; one playback per sink."""
 
     def test_old_config_carries_over(self):
         from notifymotion.config import parse
@@ -257,7 +245,7 @@ class OutputsTests(unittest.TestCase):
                    "line": {"sound": {"sound": "doorbell", "speaker": "alsa_output.pci-0000_00_1f.3"}},
                    "health": {"offline_sound": {"speaker": "usb"}},
                    "dvr": {"send_zone": True, "send_line": False}})
-        self.assertEqual(c.zone.sound.outputs, ["usb", "dvr"])
+        self.assertEqual(c.zone.sound.outputs, ["usb"])
         self.assertEqual(c.line.sound.outputs, ["laptop"])
         self.assertEqual(c.health.offline_sound.outputs, ["usb"])
 
@@ -267,8 +255,8 @@ class OutputsTests(unittest.TestCase):
         c = parse({"zone": {"sound": {"outputs": ["dvr", "laptop"]}},
                    "line": {"sound": {"outputs": ["usb", "speaker9"]}},
                    "health": {"offline_sound": {"outputs": []}}}, warn)
-        self.assertEqual(c.zone.sound.outputs, ["laptop", "dvr"])
-        self.assertEqual(c.line.sound.outputs, ["usb", "dvr"])    # the default
+        self.assertEqual(c.zone.sound.outputs, ["laptop"])        # the old DVR output is dropped quietly
+        self.assertEqual(c.line.sound.outputs, ["usb"])           # the default
         self.assertEqual(c.health.offline_sound.outputs, [])
         self.assertTrue(any("line.sound.outputs" in w for w in warn))
 
@@ -297,12 +285,12 @@ class OutputsTests(unittest.TestCase):
     def test_play_on_both_and_stop(self):
         p = self.player([self.LAPTOP, self.USB], lead_in_ms=0)
         with mock.patch("notifymotion.audio._Playback.start"):
-            names = p.play("zone", "doorbell", 0.5, "once", ["laptop", "usb", "dvr"])
+            names = p.play("zone", "doorbell", 0.5, "once", ["laptop", "usb"])
             self.assertEqual(sorted(names), ["Built-in", "UGREEN"])
             self.assertEqual(p.playing, {"zone"})
             p.sinks = [self.LAPTOP]                                # unplugged: only one playback, on the laptop
             self.assertEqual(p.play("line", "doorbell", 0.5, "once", ["laptop", "usb"]), ["Built-in"])
-            self.assertEqual(p.play("test", "doorbell", 0.5, "once", ["dvr"]), [])
+            self.assertEqual(p.play("test", "doorbell", 0.5, "once", []), [])
         with mock.patch("notifymotion.audio._Playback.stop") as stop:
             p.stop()
         self.assertEqual(stop.call_count, 3)

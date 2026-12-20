@@ -126,9 +126,6 @@ class Api:
     def mute(self, key: str):
         return self.service("/api/mute", {"for": key})
 
-    def dvr_test(self):
-        return self.service("/api/dvr/test", {})
-
     def unmute(self):
         return self.service("/api/unmute", {})
 

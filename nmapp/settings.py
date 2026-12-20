@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Settings: General, Camera, Detection, Alarm, DVR, Phone. Edits a copy of the service's config; each tab's
+"""Settings: General, Camera, Detection, Alarm, Phone. Edits a copy of the service's config; each tab's
 Save button sends that tab's changes to the service (which applies them at once, or restarts itself for MQTT /
 control-page changes)."""
 from __future__ import annotations
@@ -25,11 +25,10 @@ TRAY_DESKTOP = AUTOSTART / "notifymotion-tray.desktop"
 APP_DESKTOP = AUTOSTART / "notifymotion-app.desktop"
 MODES = [("once", "Play once"), ("twice", "Play twice"), ("loop", "Loop until Stop")]
 DIRECTIONS = [("both", "Both ways"), ("a_to_b", "A → B"), ("b_to_a", "B → A")]
-OUTPUT_TICKS = [("laptop", "Laptop"), ("usb", "UGREEN USB"), ("dvr", "DVR Beep")]
+OUTPUT_TICKS = [("laptop", "Laptop"), ("usb", "UGREEN USB")]
 ZONE_RULES = [("feet", "Feet inside"), ("legs", "Legs inside"), ("any", "Any overlap")]
 PAGES = [("general", "General", "notifymotion-general-symbolic"), ("camera", "Camera", "notifymotion-camera-symbolic"),
          ("detection", "Detection", "notifymotion-detection-symbolic"), ("alarm", "Alarm", "notifymotion-siren-symbolic"),
-         ("dvr", "DVR", "notifymotion-dvr-symbolic"),
          ("web", "Phone", "notifymotion-phone-symbolic")]
 
 
@@ -322,17 +321,12 @@ class SettingsWindow(Adw.Window):
 
     def test_output(self, grp, output):
         b = Gtk.Button(label="Test", valign=Gtk.Align.CENTER, css_classes=["flat"])
-        if output == "dvr":
-            b.connect("clicked", lambda *_: run_async(self.api.dvr_test,
-                                                      done=lambda _r: self.toast("Test alarm sent to the DVR"),
-                                                      error=lambda e: self.toast(f"Not sent: {e}", 6)))
-        else:
-            b.connect("clicked", lambda *_: run_async(self.api.test, None, "bell-ding", 0.8, [output],
-                                                      error=lambda e: self.toast(f"Could not play: {e}")))
+        b.connect("clicked", lambda *_: run_async(self.api.test, None, "bell-ding", 0.8, [output],
+                                                  error=lambda e: self.toast(f"Could not play: {e}")))
         grp.set_header_suffix(b)
 
     def output_ticks(self, grp, path):
-        """Rings on: [ ] Laptop [ ] UGREEN USB [ ] DVR Beep, for the alarm whose outputs are at `path`."""
+        """Rings on: [ ] Laptop [ ] UGREEN USB, for the alarm whose outputs are at `path`."""
         row = Adw.ActionRow(title="Rings on")
         chosen = set(self._get(path))
 
@@ -500,7 +494,7 @@ class SettingsWindow(Adw.Window):
 
         def play(*_):
             s = self._get(path)
-            speakers = [o for o in s["outputs"] if o != "dvr"]
+            speakers = [o for o in s["outputs"] if o in ("laptop", "usb")]
             if not speakers:
                 self.toast("Tick Laptop or UGREEN USB to hear it")
                 return
@@ -514,7 +508,7 @@ class SettingsWindow(Adw.Window):
         self.output_ticks(grp, path + ["outputs"])
 
     def _page_alarm(self, page):
-        # the three outputs: what each is and its settings; each alarm below ticks which of them it rings on
+        # the two outputs: what each is and its settings; each alarm below ticks which of them it rings on
         usb = Adw.PreferencesGroup(title="Output 1 · UGREEN USB", description=self._output_state("usb"))
         page.add(usb)
         self.test_output(usb, "usb")
@@ -530,18 +524,6 @@ class SettingsWindow(Adw.Window):
         self.sink_combo(lap, "Sound card", ["audio", "laptop_speaker"], "System default output", "laptop")
         self.spin(lap, "Volume during an alarm", ["audio", "laptop_volume"], 0, 150, 5,
                   subtitle="%, unmuted, then put back as it was (0 = leave the volume alone)", as_int=True)
-
-        d = (self.app.status or {}).get("dvr") or {}
-        if not (self.cfg.get("dvr") or {}).get("enabled"):
-            text = "Off: turn on the DVR channel on the DVR tab"
-        elif d.get("running"):
-            n = d.get("subscribers", 0)
-            text = f"{n} DVR subscribed" if n else "Running; no DVR has subscribed yet"
-        else:
-            text = "Set up on the DVR tab"
-        dvr = Adw.PreferencesGroup(title="Output 3 · DVR Beep", description=text)
-        page.add(dvr)
-        self.test_output(dvr, "dvr")
 
         for key, title in (("zone", "Zone alarm"), ("line", "Line alarm")):
             g = Adw.PreferencesGroup(title=title)
@@ -561,91 +543,6 @@ class SettingsWindow(Adw.Window):
         if output == "usb" and not st["connected"]:
             return f"Unplugged: its alarms ring on {st['name']}"
         return st["name"]
-
-    def _page_dvr(self, page):
-        d = self.cfg.get("dvr")
-        if d is None:
-            g = Adw.PreferencesGroup(title="DVR channel",
-                                     description="The alarm service is older than this app: run install.sh again.")
-            page.add(g)
-            return
-        ip = lan_ip()
-        g = Adw.PreferencesGroup(title="DVR channel",
-                                 description="Your DVR adds this laptop as an ONVIF IP camera. Its Motion alarm "
-                                             "(the DVR's beep, popup, recording) follows NotifyMotion's alarms.")
-        page.add(g)
-        self.switch(g, "DVR channel", ["dvr", "enabled"],
-                    subtitle="A password is made for you when you turn it on and save")
-        addr = Adw.ActionRow(title="Camera address for the DVR", subtitle=f"{ip}   ·   port {d['port']}   ·   ONVIF",
-                             subtitle_selectable=True)
-        copy_b = Gtk.Button(icon_name="edit-copy-symbolic", valign=Gtk.Align.CENTER, css_classes=["flat"],
-                            tooltip_text="Copy the IP address")
-        copy_b.connect("clicked", lambda *_: (self.get_clipboard().set_content(Gdk.ContentProvider.new_for_value(ip)),
-                                               self.toast("IP address copied")))
-        addr.add_suffix(copy_b)
-        g.add(addr)
-        self.spin(g, "Port (the DVR's “management port”)", ["dvr", "port"], 1024, 65535, 1, as_int=True)
-        self.entry(g, "User name", ["dvr", "username"])
-        self.entry(g, "Password", ["dvr", "password"], password=True)
-
-        s = Adw.PreferencesGroup(title="DVR Beep",
-                                 description="The alarms with DVR Beep ticked (Alarm tab, and Camera offline on the "
-                                             "Camera tab) raise the DVR's alarm. Mute and Stop end it.")
-        page.add(s)
-        self.switch(s, "Also when NotifyMotion is disarmed", ["dvr", "when_disarmed"],
-                    subtitle="The DVR's own arming schedule then decides whether it beeps")
-
-        st = Adw.PreferencesGroup(title="Now")
-        page.add(st)
-        state = Adw.ActionRow(title="DVR channel", subtitle="…")
-        test = Gtk.Button(label="Send Test Alarm", valign=Gtk.Align.CENTER, sensitive=False)
-        state.add_suffix(test)
-        st.add(state)
-        self.switch(st, "Draw the zone and the line on the DVR's picture", ["dvr", "overlay"],
-                    subtitle="Frigate draws the boxes around people and vehicles; the shapes blink on an alarm")
-        self.switch(st, "Restart the picture if it freezes", ["dvr", "watchdog"],
-                    subtitle="Checks the picture every 30 s while a DVR watches; restarts Frigate's stream if stuck")
-        pic = Adw.ActionRow(title="Picture sent to the DVR",
-                            subtitle=f"rtsp://{ip}:{d['relay_port'] if d.get('relay', True) else d['rtsp_port']}/{d['stream']}",
-                            subtitle_selectable=True)
-        st.add(pic)
-
-        def show(r):
-            v = (r or {}).get("dvr") or {}
-            if not v.get("enabled"):
-                text = "Off"
-            elif not v.get("running"):
-                text = f"Not running: {v.get('error') or 'save to start it'}"
-            else:
-                n = v.get("subscribers", 0)
-                text = (f"{n} DVR subscription{'s' if n != 1 else ''} to the alarm" if n else
-                        "Running; no DVR has subscribed to its alarm yet")
-                if v.get("alarm"):
-                    text += " · alarm ON"
-                if v.get("problems"):
-                    text += " · " + "; ".join(v["problems"])
-            state.set_subtitle(text)
-            test.set_sensitive(bool(v.get("running")))
-
-        def tested(_r):
-            self.toast("Test alarm sent: the DVR should beep now (if its Motion action is set)")
-            GLib.timeout_add(1500, lambda: (run_async(self.api.status, done=show), False)[1])
-        test.connect("clicked", lambda *_: run_async(self.api.dvr_test, done=tested,
-                                                       error=lambda e: self.toast(f"Not sent: {e}", 6)))
-        run_async(self.api.status, done=show, error=lambda e: state.set_subtitle(f"Service not answering: {e}"))
-
-        h = Adw.PreferencesGroup(title="On a Hikvision DVR",
-                                 description=f"1. Camera → IP Camera → Custom Add: Protocol ONVIF, IP address {ip}, "
-                                             f"Management Port {d['port']}, the user name and password above, "
-                                             "Transfer Protocol TCP.\n"
-                                             "2. Event → Basic Event → Motion: pick the new channel, enable it, "
-                                             "and under Linkage Action tick Audible Warning (and whatever else "
-                                             "you want). Arming schedule: all day.\n"
-                                             "3. Press Send Test Alarm above: the DVR beeps.\n"
-                                             "Hikvision takes line crossing / intrusion only from its own cameras, "
-                                             "so NotifyMotion's alarms arrive as Motion. Keep this laptop's "
-                                             "address fixed (a reservation in your router).")
-        page.add(h)
 
     def _page_web(self, page):
         g = Adw.PreferencesGroup(title="Control page",

@@ -102,7 +102,7 @@ class SettingsApiTests(unittest.TestCase):
         self.assertTrue(0 < (until - datetime.now()).total_seconds() <= 24 * 3600)
         self.assertEqual((until.hour, until.minute),
                          (6, 30) if self.app.cfg.schedule.enabled else (7, 0))
-        self.assertIn("warning", st["dvr"])
+        self.assertNotIn("dvr", st)
 
     def test_control_page_change_restarts(self):
         cfg = to_dict(self.app.cfg)
@@ -120,214 +120,23 @@ class SettingsApiTests(unittest.TestCase):
         self.assertEqual(e.exception.code, 400)
         e.exception.close()
 
-    def test_dvr_gets_a_password_and_restarts(self):
-        cfg = to_dict(self.app.cfg)
-        cfg["dvr"]["enabled"] = True
-        with mock.patch("notifymotion.web.threading.Timer") as timer:
-            r = self.call("/api/config", cfg)
-        self.assertTrue(r["restart"])
-        timer.assert_called_once()
-        saved = tomllib.loads(self.app.cfg.path.read_text())["dvr"]
-        self.assertTrue(saved["enabled"])
-        self.assertGreaterEqual(len(saved["password"]), 8)
-
-    def test_dvr_port_clash_refused(self):
-        cfg = to_dict(self.app.cfg)
-        cfg["dvr"].update(enabled=True, password="x", port=8090)
-        with self.assertRaises(urllib.error.HTTPError) as e:
-            self.call("/api/config", cfg)
-        self.assertEqual(e.exception.code, 400)
-        e.exception.close()
-
-    def test_dvr_relay_port_clash_refused(self):
-        cfg = to_dict(self.app.cfg)
-        cfg["dvr"].update(enabled=True, password="x", relay_port=cfg["dvr"]["port"])
-        with self.assertRaises(urllib.error.HTTPError) as e:
-            self.call("/api/config", cfg)
-        self.assertEqual(e.exception.code, 400)
-        e.exception.close()
-
     def test_send_choice_needs_no_restart(self):
         cfg = to_dict(self.app.cfg)
-        cfg["zone"]["sound"]["outputs"] = ["laptop", "dvr"]
+        cfg["zone"]["sound"]["outputs"] = ["laptop"]
         r = self.call("/api/config", cfg)
         self.assertFalse(r["restart"])
+        self.assertEqual(self.app.cfg.zone.sound.outputs, ["laptop"])
 
-
-class DvrStartFailureTests(unittest.TestCase):
-    """A DVR port that's taken turns the whole DVR channel off, not just its last part."""
-
-    def test_a_taken_port_stops_what_had_started(self):
-        import socket
-        for which in ("port", "relay_port"):
-            with self.subTest(which=which), tempfile.TemporaryDirectory() as tmp, socket.socket() as taken:
-                taken.bind(("0.0.0.0", 0))
-                taken.listen()
-                cfg = Config()
-                cfg.dvr.enabled, cfg.dvr.password, cfg.dvr.port, cfg.dvr.relay_port = True, "pw", 0, 0
-                setattr(cfg.dvr, which, taken.getsockname()[1])
-                cfg.frigate.api_url = "http://127.0.0.1:9"
-                cfg.dvr.overlay_file = str(Path(tmp) / "dvr_overlay.png")
-                with mock.patch("notifymotion.audio.list_sinks", return_value=[]):
-                    app = App(cfg, Path(tmp))
-                app._start_dvr()
-                self.assertTrue(app.dvr_error)
-                self.assertEqual([app.onvif, app.overlay, app.watchdog, app.relay, app.rtsp], [None] * 5)
-
-
-class DvrChannelTests(unittest.TestCase):
-    """A line crossing raises the ONVIF motion alarm; the zone only when asked; disarmed per when_disarmed."""
-
-    def setUp(self):
-        from notifymotion import onvif
-        self.onvif = onvif
-        self.tmp = tempfile.TemporaryDirectory()
-        cfg = Config()
-        cfg.dvr.enabled, cfg.dvr.password, cfg.dvr.port = True, "pw", 0
-        cfg.dvr.relay_port = 0                               # never the live service's RTSP port
-        cfg.frigate.api_url = "http://127.0.0.1:9"          # never the real Frigate
-        cfg.dvr.overlay_file = str(Path(self.tmp.name) / "dvr_overlay.png")  # never the live overlay
-        with mock.patch("notifymotion.audio.list_sinks", return_value=[]):
-            self.app = App(cfg, Path(self.tmp.name))
-        self.app.player.play = lambda *a, **k: False
-        self.app._start_dvr()
-        self.assertIsNotNone(self.app.onvif)
-        self.pull = self.app.onvif.events.subscribe(9e9)
-        self.app.onvif.events.pull(self.pull.id, 0, 10)  # the "Initialized" message
-
-    def tearDown(self):
-        self.app.onvif.stop()
-        if self.app.overlay:
-            self.app.overlay.stop()
-        self.tmp.cleanup()
-
-    def fire(self, source):
-        from notifymotion.rules import Trigger
-        t = Trigger(source=source, kind="person", label="person", event_id="e1", camera="hikvision", score=0.9, at=0.0,
-                    direction="a_to_b" if source == "line" else None)
-        self.app._trigger(t)
-        return self.app.history[-1]
-
-    def test_line_raises_the_dvr_alarm(self):
-        e = self.fire("line")
-        self.assertTrue(self.app.onvif.events.state)
-        self.assertIn("sent", e["dvr"])
-        msgs = self.app.onvif.events.pull(self.pull.id, 1, 10)
-        self.assertTrue(any('Name="IsMotion" Value="true"' in m for m in msgs))
-        st = self.app.status()["dvr"]
-        self.assertTrue(st["running"] and st["alarm"])
-        self.assertEqual(st["subscribers"], 1)
-
-    def test_the_dvr_answer_is_kept_across_a_restart(self):
-        import socket
-        import time
-        with socket.socket() as s:                      # a port nothing listens on: the push fails
-            s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
-        self.app.onvif.events.subscribe(9e9, f"http://127.0.0.1:{port}/notify")
-        e = self.fire("line")
-        for _ in range(100):
-            if "not delivered" in e["dvr"]:
-                break
-            time.sleep(0.05)
-        self.assertIn("not delivered", e["dvr"])
-        with mock.patch("notifymotion.audio.list_sinks", return_value=[]):
-            again = App(Config(), Path(self.tmp.name))
-        (old,) = [x for x in again.history if x.get("id") == e["id"]]
-        self.assertEqual(old["dvr"], e["dvr"])
-        self.assertEqual(again._next_id, e["id"] + 1)
-
-    def test_zone_not_sent_by_default(self):
-        e = self.fire("zone")
-        self.assertFalse(self.app.onvif.events.state)
-        self.assertNotIn("dvr", e)
-
-    def test_zone_sent_when_ticked(self):
-        self.app.cfg.zone.sound.outputs = ["usb", "dvr"]
-        e = self.fire("zone")
-        self.assertTrue(self.app.onvif.events.state)
-        self.assertIn("sent", e["dvr"])
-
-    def test_line_not_sent_when_unticked(self):
-        self.app.cfg.line.sound.outputs = ["usb"]
-        e = self.fire("line")
-        self.assertFalse(self.app.onvif.events.state)
-        self.assertNotIn("dvr", e)
-
-    def test_dvr_only_and_stop_ends_it(self):
-        self.app.cfg.line.sound.outputs = ["dvr"]
-        e = self.fire("line")
-        self.assertEqual(e["result"], "DVR only")
-        self.assertTrue(self.app.onvif.events.state)
-        self.app.stop_sound()
-        self.assertFalse(self.app.onvif.events.state)
-
-    def test_muted_not_sent(self):
-        self.app.mute(15)
-        e = self.fire("line")
-        self.assertFalse(self.app.onvif.events.state)
-        self.assertEqual(e["dvr"], "not sent: muted")
-
-    def test_disarmed(self):
-        self.app.armed = False
-        self.app.cfg.dvr.when_disarmed = False
-        e = self.fire("line")
-        self.assertFalse(self.app.onvif.events.state)
-        self.assertEqual(e["dvr"], "not sent: disarmed")
-
-
-class DvrOverlayTests(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        cfg = Config()
-        cfg.frigate.api_url = "http://127.0.0.1:9"          # no Frigate: zones come from the test
-        cfg.dvr.overlay_file = str(Path(self.tmp.name) / "o" / "dvr_overlay.png")
-        cfg.zone.name = "shop"
-        with mock.patch("notifymotion.audio.list_sinks", return_value=[]):
-            self.app = App(cfg, Path(self.tmp.name))
-        from notifymotion.dvr_overlay import DvrOverlay
-        self.ov = DvrOverlay(self.app)
-        self.ov._zones_at = 9e18                              # don't ask Frigate
-        self.ov.zones = {"shop": [(0.1, 0.1), (0.5, 0.1), (0.5, 0.5), (0.1, 0.5)]}
-
-    def tearDown(self):
-        self.ov.stop()
-        self.tmp.cleanup()
-
-    def pixel(self, x, y):
-        import cairo
-        s = cairo.ImageSurface.create_from_png(str(self.ov.path))
-        self.assertEqual((s.get_width(), s.get_height()), (1280, 720))
-        d = s.get_data()
-        i = y * s.get_stride() + x * 4
-        return d[i + 2], d[i + 1], d[i], d[i + 3]               # r g b a (premultiplied)
-
-    def test_zone_drawn_and_flash_is_brighter(self):
-        import time
-        self.ov._draw(self.ov._shapes(time.monotonic()))
-        r, g, b, a = self.pixel(192, 300)                     # inside the zone, off its label
-        self.assertGreater(a, 0)
-        self.assertGreater(r, g)
-        self.assertEqual(self.pixel(1100, 650)[3], 0)         # outside: transparent
-        self.ov.flash("zone")
-        self.ov._draw(self.ov._shapes(time.monotonic()))
-        self.assertGreater(self.pixel(192, 300)[3], a)
-
-    def test_overlay_off_writes_a_transparent_png(self):
-        self.app.cfg.dvr.overlay = False
-        self.ov._draw(self.ov._shapes(0))
-        self.assertTrue(self.ov.path.read_bytes().startswith(b"\x89PNG"))
-        import cairo
-        cairo.ImageSurface.create_from_png(str(self.ov.path))  # readable
-
-    def test_thread_writes_the_file(self):
-        import time
-        self.ov.start()
-        for _ in range(50):
-            if self.ov.path.exists():
-                break
-            time.sleep(0.05)
-        self.assertTrue(self.ov.path.exists())
+    def test_old_dvr_settings_are_dropped(self):
+        cfg = to_dict(self.app.cfg)
+        cfg["zone"]["sound"]["outputs"] = ["laptop", "dvr"]
+        cfg["dvr"] = {"enabled": True, "password": "x", "port": 8080}
+        r = self.call("/api/config", cfg)
+        self.assertEqual(r["warnings"], [])
+        self.assertEqual(self.app.cfg.zone.sound.outputs, ["laptop"])
+        disk = tomllib.loads(self.app.cfg.path.read_text())
+        self.assertNotIn("dvr", disk)
+        self.assertEqual(disk["zone"]["sound"]["outputs"], ["laptop"])
 
 
 if __name__ == "__main__":

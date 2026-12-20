@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The zone / line overlay, drawn with cairo: on the app's live picture and on the DVR's picture (the same look).
+"""The zone / line overlay, drawn with cairo on the app's live picture.
 Coordinates are 0..1 of the camera frame; `rect` is where that frame sits on the cairo surface."""
 from __future__ import annotations
 
@@ -114,16 +114,3 @@ def paint(p: Painter, aspect: float, zones: dict, alarm_zone: str, zone_on: bool
                 pts = zones.get(name, [])
                 if len(pts) > 2:
                     p.polygon(pts, rgb, strip_fill, 0.9, 1.5)
-
-
-def render_png(path, width: int, height: int, **shapes) -> None:
-    """The overlay alone on a transparent picture, written atomically (a reader never sees half a file)."""
-    import os
-
-    import cairo
-    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, height)
-    cr = cairo.Context(surf)
-    paint(Painter(cr, (0, 0, width, height), scale=height / 720), width / height, **shapes)
-    tmp = f"{path}.tmp.png"
-    surf.write_to_png(tmp)
-    os.replace(tmp, path)
