@@ -80,7 +80,7 @@ class LibraryWindow(Adw.Window):
         box.append(self.flow)
         box.append(self.more)
         scroll = Gtk.ScrolledWindow(child=box, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
-        self.empty = Adw.StatusPage(icon_name="view-grid-symbolic", title="No alarms yet",
+        self.empty = Adw.StatusPage(icon_name="notifymotion-gallery-symbolic", title="No alarms yet",
                                     description="Alarms appear here when someone walks into the zone or crosses the "
                                                 "line, also while disarmed or muted.")
         self.body = Gtk.Stack()
@@ -212,7 +212,7 @@ class LibraryWindow(Adw.Window):
         pic.set_size_request(200, 132)
         eid = e.get("event_id")
         if e.get("source") == "camera":
-            pic_w: Gtk.Widget = Gtk.Image(icon_name="camera-web-symbolic", pixel_size=48, css_classes=["thumb"])
+            pic_w: Gtk.Widget = Gtk.Image(icon_name="notifymotion-camera-symbolic", pixel_size=48, css_classes=["thumb"])
             pic_w.set_size_request(200, 132)
         else:
             pic_w = pic

@@ -27,10 +27,10 @@ MODES = [("once", "Play once"), ("twice", "Play twice"), ("loop", "Loop until St
 DIRECTIONS = [("both", "Both ways"), ("a_to_b", "A → B"), ("b_to_a", "B → A")]
 OUTPUT_TICKS = [("laptop", "Laptop"), ("usb", "UGREEN USB"), ("dvr", "DVR Beep")]
 ZONE_RULES = [("feet", "Feet inside"), ("legs", "Legs inside"), ("any", "Any overlap")]
-PAGES = [("general", "General", "preferences-system-symbolic"), ("camera", "Camera", "camera-web-symbolic"),
-         ("detection", "Detection", "find-location-symbolic"), ("alarm", "Alarm", "audio-speakers-symbolic"),
-         ("dvr", "DVR", "video-display-symbolic"),
-         ("web", "Phone", "phone-symbolic")]
+PAGES = [("general", "General", "notifymotion-general-symbolic"), ("camera", "Camera", "notifymotion-camera-symbolic"),
+         ("detection", "Detection", "notifymotion-detection-symbolic"), ("alarm", "Alarm", "notifymotion-siren-symbolic"),
+         ("dvr", "DVR", "notifymotion-dvr-symbolic"),
+         ("web", "Phone", "notifymotion-phone-symbolic")]
 
 
 def lan_ip() -> str:
@@ -470,7 +470,8 @@ class SettingsWindow(Adw.Window):
         self.spin(z, "Cooldown", ["zone", "cooldown_seconds"], 0, 3600, 5, subtitle="seconds")
         self.spin(z, "Re-arm when empty for", ["zone", "rearm_after_empty_seconds"], 0, 600, 1,
                   subtitle="seconds: ends the cooldown early (0 = off)")
-        self.button_row(z, "Draw the Zone on the Live Picture…", lambda: (self.app.draw("zone"), self.close()))
+        self.button_row(z, "Draw the Zone on the Live Picture…", lambda: (self.app.draw("zone"), self.close()),
+                        icon="notifymotion-zone-symbolic")
 
         ln = Adw.PreferencesGroup(title="Crossing line",
                                   description="Two thin Frigate zones side by side; walking from A into B is A → B.")
@@ -482,7 +483,8 @@ class SettingsWindow(Adw.Window):
         self.spin(ln, "Cooldown", ["line", "cooldown_seconds"], 0, 3600, 5, subtitle="seconds")
         self.entry(ln, "Frigate zone for side A", ["line", "zone_a"])
         self.entry(ln, "Frigate zone for side B", ["line", "zone_b"])
-        self.button_row(ln, "Draw the Line on the Live Picture…", lambda: (self.app.draw("line"), self.close()))
+        self.button_row(ln, "Draw the Line on the Live Picture…", lambda: (self.app.draw("line"), self.close()),
+                        icon="notifymotion-line-symbolic")
 
     def _sound_rows(self, grp, path):
         sound = Adw.ComboRow(title="Sound", model=Gtk.StringList.new([NAMES[s] for s in SOUNDS]),

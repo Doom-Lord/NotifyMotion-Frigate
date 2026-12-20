@@ -80,7 +80,7 @@ class MainWindow(Adw.ApplicationWindow):
 
         # header
         header = Adw.HeaderBar()
-        self.arm_content = Adw.ButtonContent(icon_name="security-high-symbolic", label="Armed")
+        self.arm_content = Adw.ButtonContent(icon_name="notifymotion-armed-symbolic", label="Armed")
         self.arm_btn = Gtk.Button(child=self.arm_content, action_name="app.arm",
                                   tooltip_text="Arm or disarm (Ctrl+Shift+A)")
         header.pack_start(self.arm_btn)
@@ -90,7 +90,7 @@ class MainWindow(Adw.ApplicationWindow):
         mute_menu.append("Mute until morning", "app.mute::morning")
         mute_menu.append("Mute until armed again", "app.mute::rearm")
         mute_menu.append("Unmute", "app.unmute")
-        header.pack_start(Gtk.MenuButton(icon_name="audio-volume-muted-symbolic", menu_model=mute_menu,
+        header.pack_start(Gtk.MenuButton(icon_name="notifymotion-mute-symbolic", menu_model=mute_menu,
                                          tooltip_text="Mute"))
         self.stop_btn = Gtk.Button(child=Adw.ButtonContent(icon_name="media-playback-stop-symbolic", label="Stop sound"),
                                    action_name="app.stop", visible=False, tooltip_text="Stop the alarm (Ctrl+.)")
@@ -121,7 +121,7 @@ class MainWindow(Adw.ApplicationWindow):
                                        tooltip_text="Main menu"))
         header.pack_end(Gtk.Button(icon_name="emblem-system-symbolic", action_name="app.settings",
                                    tooltip_text="Settings (Ctrl+,)"))
-        header.pack_end(Gtk.Button(icon_name="view-grid-symbolic", action_name="app.library",
+        header.pack_end(Gtk.Button(icon_name="notifymotion-gallery-symbolic", action_name="app.library",
                                    tooltip_text="Alarm library (Ctrl+L)"))
         self.cam_model = Gtk.StringList()
         self.cam_dd = Gtk.DropDown(model=self.cam_model, tooltip_text="Camera shown")
@@ -331,15 +331,15 @@ class MainWindow(Adw.ApplicationWindow):
             self.stop_btn.set_visible(False)
         elif not st["armed"]:
             self.arm_content.set_label("Disarmed")
-            self.arm_content.set_icon_name("security-low-symbolic")
+            self.arm_content.set_icon_name("notifymotion-disarmed-symbolic")
         elif st["muted"]:
             self.arm_content.set_label("Muted" + ("" if st.get("mute_until_rearmed") or not st.get("mute_until")
                                                   else f" until {when(st['mute_until'])}"))
-            self.arm_content.set_icon_name("audio-volume-muted-symbolic")
+            self.arm_content.set_icon_name("notifymotion-muted-symbolic")
             self.arm_btn.add_css_class("muted")
         else:
             self.arm_content.set_label("Armed")
-            self.arm_content.set_icon_name("security-high-symbolic")
+            self.arm_content.set_icon_name("notifymotion-armed-symbolic")
             self.arm_btn.add_css_class("armed")
         if st:
             self.stop_btn.set_visible(bool(st["playing"]))

@@ -9,6 +9,7 @@ import argparse
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import gi
 
@@ -20,6 +21,8 @@ from gi.repository import Adw, Gio, GLib, Graphene, Gtk  # noqa: E402
 from notifymotion import VERSION  # noqa: E402
 
 from . import APP_ID  # noqa: E402
+
+ICONS = Path(__file__).resolve().parent.parent / "assets" / "icons"   # our own icons, never the theme's
 from .client import Api, run_async  # noqa: E402
 
 CSS = """
@@ -52,8 +55,9 @@ class Application(Adw.Application):
         Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.PREFER_DARK)
         css = Gtk.CssProvider()
         css.load_from_string(CSS)
-        Gtk.StyleContext.add_provider_for_display(__import__("gi.repository.Gdk", fromlist=["Display"]).Display
-                                                  .get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        display = __import__("gi.repository.Gdk", fromlist=["Display"]).Display.get_default()
+        Gtk.StyleContext.add_provider_for_display(display, css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        Gtk.IconTheme.get_for_display(display).add_search_path(str(ICONS))
         acts = {
             "arm": (self.toggle_arm, None, "<Control><Shift>a"),
             "stop": (lambda *_: self._call(self.api.stop), None, "<Control>period"),
