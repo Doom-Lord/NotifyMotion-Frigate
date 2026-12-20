@@ -89,9 +89,7 @@ def paint(p: Painter, aspect: float, zones: dict, alarm_zone: str, zone_on: bool
     zpts = edit if editing_zone else zones.get(alarm_zone, [])
     if zpts and (zone_on or editing_zone):
         fill = 0.45 if zone_flash else (0.22 if editing_zone else 0.16)
-        p.polygon(zpts, ZONE_RGB, fill, 0.95, 4.0 if zone_flash else 2.5, close=len(zpts) > 2)
-        if not editing_zone and len(zpts) > 2:
-            p.label(alarm_zone, centre(zpts), (1, 0.85, 0.85))
+        p.polygon(zpts, ZONE_RGB, fill, 0.95, 4.0 if zone_flash else 2.5, close=len(zpts) > 2)   # no name on it
 
     lpts = edit if editing_line else line_points
     if editing_line or line_on:
