@@ -203,6 +203,32 @@ def test_pull_point_motion_alarm(server):
     assert code == 400
 
 
+def test_a_subscription_from_before_a_restart_is_refused_quietly(server):
+    import logging
+    _, port = server
+    path = "/onvif/subscription/086cfe149e38441da9ccb2ff5f8d4808"     # the old process's: unknown here
+    records = []
+    h = logging.Handler(logging.INFO)
+    h.emit = records.append
+    lg = logging.getLogger("notifymotion.dvr")
+    old_level = lg.level
+    lg.addHandler(h)
+    lg.setLevel(logging.INFO)
+    try:
+        for _ in range(2):
+            code, body = soap(port, "<wsnt:Renew><wsnt:TerminationTime>PT60S</wsnt:TerminationTime></wsnt:Renew>", path)
+            assert code == 400                 # refused, so the DVR subscribes again
+            values = [v.text for v in body.iter(f"{{{NS['s']}}}Value")]
+            assert values == ["s:Sender", "ter:InvalidArgVal", "ter:ResourceUnknown"], values
+        code, _ = soap(port, "<wsnt:Unsubscribe/>", path)
+        assert code == 200                     # already gone: done
+    finally:
+        lg.removeHandler(h)
+        lg.setLevel(old_level)
+    assert not [r for r in records if r.levelno >= logging.WARNING], [r.getMessage() for r in records]
+    assert sum("is unknown" in r.getMessage() for r in records) == 1
+
+
 def test_bad_message_limit_is_a_fault_not_a_crash(server):
     _, port = server
     _, body = soap(port, "<tev:CreatePullPointSubscription/>", "/onvif/events_service")

@@ -459,6 +459,7 @@ class OnvifServer:
         self.events = MotionEvents()
         self.clients: set[str] = set()          # addresses seen, to log each DVR's first request once
         self.unsupported: set[str] = set()      # operations asked for that we don't have, logged once each
+        self.unknown_subs: set[str] = set()     # subscription ids asked for that don't exist, logged once each
         self._nonce = os.urandom(16).hex()
         self._httpd: ThreadingHTTPServer | None = None
         self.serial = hashlib.sha1(local_mac().encode()).hexdigest()[:12].upper()
@@ -780,7 +781,14 @@ class OnvifServer:
         with self.events.cond:
             s = self.events.subs.get(sid) if "/subscription/" in path else None
         if s is None:
-            raise _Fault("No such subscription", "ter:InvalidArgVal")
+            # Usually one from before a restart (the DVR then subscribes again) or one that expired: say it once
+            if sid not in self.unknown_subs:
+                if len(self.unknown_subs) > 64:
+                    self.unknown_subs.clear()
+                self.unknown_subs.add(sid)
+                log.info("ONVIF: subscription %s is unknown (from before a restart, or expired): the DVR should "
+                         "subscribe again", sid[:8])
+            raise _Fault("No such subscription", "ter:InvalidArgVal/ter:ResourceUnknown")
         return s
 
     def op_PullMessages(self, req, path, **_) -> str:
@@ -811,7 +819,10 @@ class OnvifServer:
                 f"<wsnt:CurrentTime>{utc(now)}</wsnt:CurrentTime></wsnt:RenewResponse>")
 
     def op_Unsubscribe(self, path, **_) -> str:
-        s = self._sub(path)
+        try:
+            s = self._sub(path)
+        except _Fault:                          # already gone (a restart, or expired): what was asked for is done
+            return "<wsnt:UnsubscribeResponse/>"
         with self.events.cond:
             self.events.subs.pop(s.id, None)
             self.events.cond.notify_all()
@@ -829,8 +840,8 @@ class _Fault(Exception):
 
 
 # Faults that are the right answer, not a problem: an operation we don't have (no OSD), a configuration that
-# doesn't exist (no audio). Not worth a warning each time a DVR asks.
-EXPECTED_FAULTS = re.compile(r"<s:Value>ter:(?:ActionNotSupported|NoConfig)</s:Value>")
+# doesn't exist (no audio), a subscription from before a restart. Not worth a warning each time a DVR asks.
+EXPECTED_FAULTS = re.compile(r"<s:Value>ter:(?:ActionNotSupported|NoConfig|ResourceUnknown)</s:Value>")
 
 
 def consumer_allowed(url: str, client: str) -> bool:
