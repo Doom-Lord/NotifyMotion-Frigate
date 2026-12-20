@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Wires it together: MQTT -> rules -> alarm policy -> sound, plus armed / mute state (kept across restarts),
-the alarm history, the arming schedule and Frigate / camera health."""
+the alarm history and Frigate / camera health."""
 from __future__ import annotations
 
 import json
@@ -36,24 +36,15 @@ def _write_json(path: Path, data) -> None:
     os.replace(tmp, path)
 
 
-MORNING = "07:00"     # "mute until morning" without a schedule
+MORNING = "07:00"     # when "mute until morning" ends
 
 
-def next_morning(now: datetime, schedule) -> datetime:
-    """When "until morning" ends: the schedule's disarm time when the schedule is on, else MORNING; always the
-    next such time after `now` (tonight's mute ends tomorrow, an early-morning mute ends today)."""
-    h, m = (schedule.disarm_at if schedule.enabled else MORNING).split(":")
+def next_morning(now: datetime) -> datetime:
+    """When "until morning" ends: the next MORNING after `now` (tonight's mute ends tomorrow, an early-morning
+    mute ends today)."""
+    h, m = MORNING.split(":")
     t = now.replace(hour=int(h), minute=int(m), second=0, microsecond=0)
     return t if t > now else t + timedelta(days=1)
-
-
-def in_window(now: datetime, start: str, end: str) -> bool:
-    """Is the clock time `now` inside start..end (which may wrap past midnight)?"""
-    def mins(s: str) -> int:
-        h, m = s.split(":")
-        return int(h) * 60 + int(m)
-    t, a, b = now.hour * 60 + now.minute, mins(start), mins(end)
-    return a <= t < b if a <= b else (t >= a or t < b)
 
 
 class App:
@@ -73,7 +64,6 @@ class App:
         self.camera = {"online": None, "fps": None, "since": None, "error": None}
         self._camera_ok_at = time.monotonic()
         self._only_camera: str | None = None    # Frigate's camera when it has just one (for "all cameras")
-        self._schedule_last: bool | None = None
         self._stop = threading.Event()
         self.started_at = datetime.now()
         self._load()
@@ -148,8 +138,6 @@ class App:
                  "armed" if self.armed else "disarmed")
         self.player.start()
         self.mqtt.start()
-        if self.cfg.schedule.enabled:
-            self._schedule_last = in_window(datetime.now(), self.cfg.schedule.arm_at, self.cfg.schedule.disarm_at)
         threading.Thread(target=self._loop, name="ticks", daemon=True).start()
 
     def stop(self) -> None:
@@ -170,7 +158,6 @@ class App:
             with self.lock:
                 self.rules.tick(now)
                 self._tick_snooze()
-                self._tick_schedule()
             if now >= next_health:
                 next_health = now + HEALTH_EVERY
                 self._check_camera()
@@ -212,16 +199,6 @@ class App:
             self.snooze = Snooze(None, self.snooze.until_rearmed)
             log.info("mute ended")
             self._save()
-
-    def _tick_schedule(self) -> None:
-        s = self.cfg.schedule
-        if not s.enabled:
-            return
-        want = in_window(datetime.now(), s.arm_at, s.disarm_at)
-        if want != self._schedule_last:
-            self._schedule_last = want
-            log.info("schedule: %s", "arming" if want else "disarming")
-            self.set_armed(want, by="schedule")
 
     # MARK: Frigate
 
@@ -325,8 +302,6 @@ class App:
             elif self.rules.zone:
                 self.rules.zone.set_shape(*self.zone_shape)
             self.player.cfg = new.audio
-            self._schedule_last = in_window(datetime.now(), new.schedule.arm_at, new.schedule.disarm_at) \
-                if new.schedule.enabled else None
             self._camera_ok_at = time.monotonic()
         threading.Thread(target=self._fetch_zone_shape, daemon=True).start()
         log.info("settings changed%s", ": restarting" if restart else "")
@@ -361,7 +336,7 @@ class App:
 
     def mute_until_morning(self) -> datetime:
         with self.lock:
-            until = next_morning(datetime.now(), self.cfg.schedule)
+            until = next_morning(datetime.now())
             self.snooze = Snooze(until=until)
             self.player.stop()
             log.info("muted until %s", until.strftime("%a %H:%M"))
@@ -404,8 +379,6 @@ class App:
                          "outputs": z.sound.outputs,
                          "shape_error": self.zone_shape_error if z.rule != "feet" else None},
                 "offline_outputs": self.cfg.health.offline_sound.outputs,
-                "schedule": {"enabled": self.cfg.schedule.enabled, "arm_at": self.cfg.schedule.arm_at,
-                             "disarm_at": self.cfg.schedule.disarm_at},
                 "history": list(self.history)[-40:][::-1],
                 "frigate_ui": self.cfg.frigate.ui_url,
             }

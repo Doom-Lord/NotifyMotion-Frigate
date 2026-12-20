@@ -1,13 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """config.toml: Frigate connection, outputs (laptop speakers, UGREEN USB), the alarm zone, control page,
-health, schedule.
+health.
 Tolerant like the Mac app's settings.json: a missing or bad key takes its default (and is logged)."""
 from __future__ import annotations
 
 import json
 import logging
 import os
-import re
 import secrets
 import tomllib
 from contextvars import ContextVar
@@ -107,20 +106,12 @@ class HealthCfg:
 
 
 @dataclass
-class ScheduleCfg:
-    enabled: bool = False
-    arm_at: str = "22:00"
-    disarm_at: str = "06:30"
-
-
-@dataclass
 class Config:
     frigate: FrigateCfg = field(default_factory=FrigateCfg)
     audio: AudioCfg = field(default_factory=AudioCfg)
     zone: ZoneCfg = field(default_factory=ZoneCfg)
     web: WebCfg = field(default_factory=WebCfg)
     health: HealthCfg = field(default_factory=HealthCfg)
-    schedule: ScheduleCfg = field(default_factory=ScheduleCfg)
     path: Path | None = None
 
 
@@ -149,10 +140,6 @@ def _take(table: dict, key: str, default, where: str, check=None):
         _warn(f"{where}.{key} = {v!r} is not valid, using {default!r}")
         return default
     return float(v) if want is float else v
-
-
-def _clock(v: str) -> bool:
-    return bool(re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", v))
 
 
 def _valid_outputs(v: list) -> bool:
@@ -245,12 +232,6 @@ def _parse(raw: dict) -> Config:
         offline_alarm_when_disarmed=_take(h, "offline_alarm_when_disarmed", d.offline_alarm_when_disarmed, "health"),
         offline_sound=_sound(h.get("offline_sound", {}), d.offline_sound, "health.offline_sound",
                              _old_outputs(h.get("offline_sound", {}), usb)),
-    )
-    s, d = _section(raw, "schedule"), c.schedule
-    c.schedule = ScheduleCfg(
-        enabled=_take(s, "enabled", d.enabled, "schedule"),
-        arm_at=_take(s, "arm_at", d.arm_at, "schedule", _clock),
-        disarm_at=_take(s, "disarm_at", d.disarm_at, "schedule", _clock),
     )
     return c
 
@@ -384,10 +365,4 @@ sound = "triple-beep"
 volume = 0.6
 mode = "twice"
 outputs = ["usb"]
-
-# Arm and disarm automatically at these times (you can still change it by hand in between).
-[schedule]
-enabled = false
-arm_at = "22:00"
-disarm_at = "06:30"
 """

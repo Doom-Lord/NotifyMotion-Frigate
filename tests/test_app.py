@@ -12,7 +12,7 @@ from unittest import mock
 
 from nmapp.geometry import contain_rect, coords_str, nearest, parse_coords
 from notifymotion.app import App
-from notifymotion.config import Config, load, save, to_dict, write_default
+from notifymotion.config import load, save, to_dict, write_default
 from notifymotion.web import serve
 
 
@@ -69,18 +69,18 @@ class SettingsApiTests(unittest.TestCase):
         cfg["zone"]["name"] = "outside_shop"
         cfg["zone"]["cooldown_seconds"] = 45
         cfg["line"] = {"enabled": True, "points": [0.1, 0.2, 0.8, 0.6]}   # from an old app: ignored
-        cfg["schedule"]["arm_at"] = "99:99"
+        cfg["zone"]["min_score"] = 5
         r = self.call("/api/config", cfg)
         self.assertTrue(r["ok"])
         self.assertFalse(r["restart"])
-        self.assertTrue(any("arm_at" in w for w in r["warnings"]))
+        self.assertTrue(any("min_score" in w for w in r["warnings"]))
         self.assertEqual(self.app.cfg.zone.name, "outside_shop")
         self.assertEqual(self.app.rules.zone.cfg.cooldown_seconds, 45)
         with open(self.cfg.path, "rb") as fh:
             disk = tomllib.load(fh)
         self.assertEqual(disk["zone"]["name"], "outside_shop")
         self.assertNotIn("line", disk)
-        self.assertEqual(disk["schedule"]["arm_at"], "22:00")
+        self.assertEqual(disk["zone"]["min_score"], 0.0)
         self.assertEqual(Path(self.cfg.path).stat().st_mode & 0o777, 0o600)
 
     def test_mute_until_morning(self):
@@ -89,8 +89,7 @@ class SettingsApiTests(unittest.TestCase):
         self.assertTrue(st["muted"] and not st["mute_until_rearmed"])
         until = datetime.fromisoformat(st["mute_until"])
         self.assertTrue(0 < (until - datetime.now()).total_seconds() <= 24 * 3600)
-        self.assertEqual((until.hour, until.minute),
-                         (6, 30) if self.app.cfg.schedule.enabled else (7, 0))
+        self.assertEqual((until.hour, until.minute), (7, 0))
         self.assertNotIn("dvr", st)
 
     def test_control_page_change_restarts(self):

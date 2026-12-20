@@ -272,7 +272,6 @@ function render(s){S=s;const st=$('state');
  h+=kv('Event link (MQTT)',s.mqtt?'connected':'disconnected',s.mqtt?'ok':'bad');
  h+=kv('UGREEN USB',sp.connected?sp.name:'UNPLUGGED → '+sp.name,sp.connected?'ok':'bad');
  if(lp)h+=kv('Laptop speakers',lp.connected?lp.name:'NOT FOUND → '+lp.name,lp.connected?'ok':'warn');
- if(s.schedule.enabled)h+=kv('Schedule','arms '+s.schedule.arm_at+', disarms '+s.schedule.disarm_at);
  $('health').innerHTML=h;
  $('hist').innerHTML=s.history.length?s.history.map(e=>{
   if(e.source==='camera')return `<div class="ev"><span class="ph">camera</span><div>${esc(e.result)}<small>${esc(when(e.time))}</small></div></div>`;

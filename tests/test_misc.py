@@ -17,14 +17,13 @@ from unittest import mock
 
 from notifymotion import mqtt
 from notifymotion.alarm import Snooze, decide, next_play
-from notifymotion.app import in_window, next_morning
-from notifymotion.config import ScheduleCfg
+from notifymotion.app import next_morning
 from notifymotion.audio import padded, resolve
 from notifymotion.config import DEFAULT_TOML, parse, pick_camera
 
 
 class AlarmPolicy(unittest.TestCase):   # same cases as the Mac app's test_core
-    def test_policy_and_schedule(self):
+    def test_policy_and_play_schedule(self):
         now = datetime(2026, 1, 1, 12)
         self.assertEqual(decide("z", False, Snooze(), now, set(), False), "disarmed")
         self.assertEqual(decide("z", True, Snooze(until=now + timedelta(minutes=5)), now, set(), False), "muted")
@@ -44,20 +43,10 @@ class AlarmPolicy(unittest.TestCase):   # same cases as the Mac app's test_core
         self.assertEqual(pick_camera("yard", {"porch": {}, "yard": {}}), "yard")
         self.assertIsNone(pick_camera("garage", {"porch": {}}))
 
-    def test_schedule_window(self):
-        self.assertTrue(in_window(datetime(2026, 1, 1, 23, 0), "22:00", "06:30"))
-        self.assertTrue(in_window(datetime(2026, 1, 1, 6, 29), "22:00", "06:30"))
-        self.assertFalse(in_window(datetime(2026, 1, 1, 6, 30), "22:00", "06:30"))
-        self.assertTrue(in_window(datetime(2026, 1, 1, 10, 0), "09:00", "17:00"))
-        self.assertFalse(in_window(datetime(2026, 1, 1, 18, 0), "09:00", "17:00"))
-
-
     def test_next_morning(self):
-        off, on = ScheduleCfg(enabled=False), ScheduleCfg(enabled=True, disarm_at="06:30")
-        self.assertEqual(next_morning(datetime(2026, 1, 1, 23, 10), off), datetime(2026, 1, 2, 7, 0))
-        self.assertEqual(next_morning(datetime(2026, 1, 2, 2, 0), off), datetime(2026, 1, 2, 7, 0))
-        self.assertEqual(next_morning(datetime(2026, 1, 2, 7, 0), off), datetime(2026, 1, 3, 7, 0))
-        self.assertEqual(next_morning(datetime(2026, 1, 1, 23, 10), on), datetime(2026, 1, 2, 6, 30))
+        self.assertEqual(next_morning(datetime(2026, 1, 1, 23, 10)), datetime(2026, 1, 2, 7, 0))
+        self.assertEqual(next_morning(datetime(2026, 1, 2, 2, 0)), datetime(2026, 1, 2, 7, 0))
+        self.assertEqual(next_morning(datetime(2026, 1, 2, 7, 0)), datetime(2026, 1, 3, 7, 0))
 
 
 class ConfigTests(unittest.TestCase):
@@ -69,17 +58,17 @@ class ConfigTests(unittest.TestCase):
 
     def test_bad_values_take_defaults(self):
         c = parse({"zone": {"cooldown_seconds": "x", "sound": {"sound": "nope", "volume": 3, "mode": "loop"}},
-                   "line": {"zone_a": "s"}, "schedule": {"arm_at": "25:00"}, "audio": []})
+                   "line": {"zone_a": "s"}, "schedule": {"arm_at": "25:00"}, "audio": []})   # old sections
         self.assertEqual(c.zone.cooldown_seconds, 30.0)
         self.assertEqual((c.zone.sound.sound, c.zone.sound.volume, c.zone.sound.mode), ("siren-sweep", 0.8, "loop"))
         self.assertFalse(hasattr(c, "line"))                  # an old [line] is ignored
-        self.assertEqual(c.schedule.arm_at, "22:00")
+        self.assertFalse(hasattr(c, "schedule"))
         self.assertEqual(c.zone.rearm_after_empty_seconds, 5.0)
         self.assertEqual(parse({"zone": {"cooldown_seconds": 12}}).zone.cooldown_seconds, 12.0)
 
     def test_warnings_are_returned_to_their_own_caller_only(self):
         mine, theirs = [], []
-        t = threading.Thread(target=lambda: parse({"schedule": {"arm_at": "99:99"}}, theirs))
+        t = threading.Thread(target=lambda: parse({"web": {"port": 0}}, theirs))
         t.start()
         parse({"zone": {"cooldown_seconds": "x", "min_score": 2}}, mine)
         t.join()
@@ -87,7 +76,7 @@ class ConfigTests(unittest.TestCase):
         self.assertTrue(mine[0].startswith("zone.min_score = 2 is not valid"))
         self.assertTrue(mine[1].startswith("zone.cooldown_seconds = 'x' is not valid"))
         self.assertEqual(len(theirs), 1)
-        self.assertIn("arm_at", theirs[0])
+        self.assertIn("web.port", theirs[0])
         parse({"zone": {"cooldown_seconds": "x"}})      # nobody collecting: only logged
         self.assertEqual(len(mine), 2)
 
