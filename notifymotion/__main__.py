@@ -15,7 +15,7 @@ from .config import config_dir, load, state_dir, write_default
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="notifymotion", description="Alarm sounds for Frigate zones and lines.")
+    ap = argparse.ArgumentParser(prog="notifymotion", description="Alarm sounds for a Frigate zone.")
     ap.add_argument("--config", type=Path, default=config_dir() / "config.toml")
     ap.add_argument("--speakers", action="store_true", help="list the audio outputs and which one would be used")
     ap.add_argument("--test", choices=("zone", "offline"), help="play that sound once and exit")

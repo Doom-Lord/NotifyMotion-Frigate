@@ -17,14 +17,14 @@ class Painter:
         rx, ry, rw, rh = self.rect
         return rx + p[0] * rw, ry + p[1] * rh
 
-    def polygon(self, points, rgb, fill_alpha, line_alpha=0.95, width=2.0, dash=False, close=True):
+    def polygon(self, points, rgb, fill_alpha, line_alpha=0.95, width=2.0, dash=False):
         cr = self.cr
         if len(points) < 2:
             return
         cr.new_path()
         for i, p in enumerate(points):
             (cr.move_to if i == 0 else cr.line_to)(*self.px(p))
-        if close and len(points) > 2:
+        if len(points) > 2:
             cr.close_path()
             cr.set_source_rgba(*rgb, fill_alpha)
             cr.fill_preserve()
@@ -53,11 +53,9 @@ def centre(pts) -> Point:
     return sum(x for x, _ in pts) / len(pts), sum(y for _, y in pts) / len(pts)
 
 
-def paint(p: Painter, zones: dict, alarm_zone: str, zone_on: bool, edit_mode: str | None = None, edit=None,
-          zone_flash: bool = False) -> None:
-    """Other zones dashed white, the alarm zone red. `edit_mode` "zone" draws `edit` in place of the saved zone;
-    a flash fills brighter (alarm)."""
-    editing_zone = edit_mode == "zone"
+def paint(p: Painter, zones: dict, alarm_zone: str, zone_on: bool, edit: list[Point] | None = None) -> None:
+    """Other zones dashed white, the alarm zone red. `edit` (while drawing) is drawn in place of the saved zone."""
+    editing_zone = edit is not None
     for name, pts in zones.items():
         if name == alarm_zone or len(pts) < 3:
             continue
@@ -67,5 +65,4 @@ def paint(p: Painter, zones: dict, alarm_zone: str, zone_on: bool, edit_mode: st
 
     zpts = edit if editing_zone else zones.get(alarm_zone, [])
     if zpts and (zone_on or editing_zone):
-        fill = 0.45 if zone_flash else (0.22 if editing_zone else 0.16)
-        p.polygon(zpts, ZONE_RGB, fill, 0.95, 4.0 if zone_flash else 2.5, close=len(zpts) > 2)   # no name on it
+        p.polygon(zpts, ZONE_RGB, 0.22 if editing_zone else 0.16, 0.95, 2.5)   # no name on it

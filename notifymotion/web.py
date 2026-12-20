@@ -17,13 +17,13 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .audio import default_sink, list_sinks
-from .config import SOUNDS, SPEAKERS, parse, save, to_dict
+from .audio import list_sinks
+from .config import OUTPUTS, SOUNDS, parse, save, to_dict
 
 log = logging.getLogger("notifymotion.web")
 
 EVENT_ID = re.compile(r"^[A-Za-z0-9.\-]{1,64}$")
-MUTES = {"15": 15, "60": 60, "rearm": None, "morning": "morning"}
+MUTES = {"15": 15, "60": 60, "rearm": None}   # minutes; None = until armed again ("morning" is its own)
 
 
 class _Server(ThreadingHTTPServer):
@@ -98,8 +98,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/speakers":
             p = self.app.player
             usb = p.target_for("usb")
-            self._json({"sinks": list_sinks(), "default": default_sink(), "configured": self.app.cfg.audio.speaker,
-                        "resolved": usb or None, "laptop": p.laptop_target()})
+            self._json({"sinks": list_sinks(), "resolved": usb or None, "laptop": p.laptop_target()})
         elif m := re.fullmatch(r"/api/(thumb|snapshot)/([^/]+)", path):
             self._frigate_image(m.group(1), m.group(2))
         else:
@@ -142,7 +141,7 @@ class Handler(BaseHTTPRequestHandler):
             app.set_armed(bool(body.get("on")))
         elif path == "/api/mute":
             key = str(body.get("for", ""))
-            if key not in MUTES:
+            if key not in MUTES and key != "morning":
                 self._json({"error": "for must be 15, 60, morning or rearm"}, 400)
                 return
             if key == "morning":
@@ -175,7 +174,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": "bad sound or volume"}, 400)
                 return
             outputs = body.get("outputs", ["usb"])
-            if not isinstance(outputs, list) or not all(o in SPEAKERS for o in outputs):
+            if not isinstance(outputs, list) or not all(o in OUTPUTS for o in outputs):
                 self._json({"error": "outputs must be a list of laptop / usb"}, 400)
                 return
             app.test_custom(body["sound"], float(vol), outputs)
@@ -278,17 +277,17 @@ function render(s){S=s;const st=$('state');
  $('arm').textContent=s.armed?'Disarm':'Arm';$('arm').className='primary'+(s.armed?' dis':'');
  $('unmuteRow').style.display=s.muted?'grid':'none';$('stop').className='stop'+(s.playing.length?' on':'');
  $('fr').href=s.frigate_ui||'#';
- const c=s.camera,sp=s.speaker,lp=(s.outputs||{}).laptop;let h='';
+ const c=s.camera,sp=s.outputs.usb,lp=s.outputs.laptop;let h='';
  h+=kv('Camera '+c.name,c.online===false?'offline':c.online?(c.fps!=null?c.fps.toFixed(1)+' fps':'online'):'checking…',c.online===false?'bad':c.online?'ok':'');
  if(c.error&&c.online!==false)h+=kv('',c.error,'warn');
  h+=kv('Frigate',s.frigate===false?'offline':s.frigate?'online':'—',s.frigate===false?'bad':s.frigate?'ok':'');
  h+=kv('Event link (MQTT)',s.mqtt?'connected':'disconnected',s.mqtt?'ok':'bad');
  h+=kv('UGREEN USB',sp.connected?sp.name:'UNPLUGGED → '+sp.name,sp.connected?'ok':'bad');
- if(lp)h+=kv('Laptop speakers',lp.connected?lp.name:'NOT FOUND → '+lp.name,lp.connected?'ok':'warn');
+ h+=kv('Laptop speakers',lp.connected?lp.name:'NOT FOUND → '+lp.name,lp.connected?'ok':'warn');
  $('health').innerHTML=h;
  $('hist').innerHTML=s.history.length?s.history.map(e=>{
   if(e.source==='camera')return `<div class="ev"><span class="ph">camera</span><div>${esc(e.result)}<small>${esc(when(e.time))}</small></div></div>`;
-  const what=e.source==='zone'?`${esc(e.label)} in ${esc(s.zone.name)}`:`${esc(e.label)} crossed the line`;
+  const what=`${esc(e.label)} in ${esc(s.zone.name)}`;
   const img=e.event_id?`<a href="/api/snapshot/${encodeURIComponent(e.event_id)}" target="_blank"><img loading="lazy" src="/api/thumb/${encodeURIComponent(e.event_id)}" alt=""></a>`:'<span class="ph"></span>';
   return `<div class="ev">${img}<div>${what} · ${Math.round(e.score*100)}%<small>${esc(when(e.time))} · ${esc(RES[e.result]||e.result)}${e.speaker?' on '+esc(e.speaker):''}</small></div></div>`}).join(''):'<small style="color:var(--dim)">None yet</small>';
 }

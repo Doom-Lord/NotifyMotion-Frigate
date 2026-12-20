@@ -65,7 +65,7 @@ class Application(Adw.Application):
             "unmute": (lambda *_: self._call(self.api.unmute), None, None),
             "library": (lambda *_: self.open_library(), None, "<Control>l"),
             "settings": (lambda *_: self.open_settings(), None, "<Control>comma"),
-            "draw-zone": (lambda *_: self.draw("zone"), None, "<Control>d"),
+            "draw-zone": (lambda *_: self.draw(), None, "<Control>d"),
             "open-frigate": (lambda *_: self.open_uri(self.api.ui_url()), None, None),
             "open-control-page": (lambda *_: self.open_uri(self.api.base), None, None),
             "info": (lambda *_: self.show_info(), None, "<Control>i"),
@@ -100,11 +100,11 @@ class Application(Adw.Application):
         if args.settings:
             self.open_settings(args.settings)
         if args.draw:
-            GLib.timeout_add(1500, lambda: (self.draw(args.draw), False)[1])
+            GLib.timeout_add(1500, lambda: (self.draw(), False)[1])
         if args.screenshot:
             if args.screenshot_of == "draw-demo":
                 def demo():
-                    self.window.start_drawing("zone")
+                    self.window.start_drawing()
                     self.window.live.edit = [(0.2, 0.5), (0.6, 0.45), (0.7, 0.9), (0.15, 0.95)]
                     self.window._edit_changed()
                     self.window.live.area.queue_draw()
@@ -166,9 +166,9 @@ class Application(Adw.Application):
             self.library_win.connect("close-request", lambda *_: setattr(self, "library_win", None) or False)
         self.library_win.present()
 
-    def draw(self, kind: str):
+    def draw(self):
         self.present_main()
-        self.window.start_drawing(kind)
+        self.window.start_drawing()
 
     def config_changed(self):
         """The service's settings were saved (here or by drawing): everything reloads them."""
@@ -240,7 +240,7 @@ class Application(Adw.Application):
 
     def show_about(self):
         d = Adw.AboutDialog(application_name="NotifyMotion", application_icon=APP_ID, version=VERSION,
-                            comments="Alarm sounds for Frigate zones and lines, on the speaker you choose.",
+                            comments="Alarm sounds for a Frigate zone, on the speaker you choose.",
                             license_type=Gtk.License.GPL_3_0, developer_name="doomlord")
         d.add_credit_section("Built on", ["Frigate NVR", "YOLOv9 (WongKinYiu)", "GTK and libadwaita"])
         d.present(self.window)
@@ -290,7 +290,7 @@ class Application(Adw.Application):
             rows["cameras"].set_subtitle(", ".join(f"{n} {c.get('camera_fps', 0):.1f} fps, "
                                                    f"{c.get('detection_fps', 0):.1f} detections/s"
                                                    for n, c in cams.items()) or "—")
-            rows["speaker"].set_subtitle(st["speaker"]["name"] + ("" if st["speaker"]["connected"] else " (missing)")
+            rows["speaker"].set_subtitle(st["outputs"]["usb"]["name"] + ("" if st["outputs"]["usb"]["connected"] else " (missing)")
                                          if st else "—")
             rows["link"].set_subtitle(("connected" if st.get("mqtt") else "disconnected") if st else "—")
 

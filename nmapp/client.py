@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import base64
 import json
-import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -15,7 +14,7 @@ from pathlib import Path
 
 from gi.repository import GLib
 
-from notifymotion.config import config_dir
+from notifymotion.config import Config, config_dir, load
 
 _pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="nmapp")
 
@@ -57,21 +56,18 @@ class Api:
 
     def reload(self) -> None:
         try:
-            with open(self.path, "rb") as fh:
-                raw = tomllib.load(fh)
+            cfg = load(self.path)       # the service's own reading: same defaults, disabled without a password
         except (OSError, ValueError):
-            raw = {}
-        web, fr = raw.get("web", {}), raw.get("frigate", {})
-        listen = str(web.get("listen", "0.0.0.0"))
-        host = "127.0.0.1" if listen in ("", "0.0.0.0", "::") else listen
+            cfg = Config()
+        web = cfg.web
+        host = "127.0.0.1" if web.listen in ("", "0.0.0.0", "::") else web.listen
         if ":" in host:
             host = f"[{host}]"
-        self.base = f"http://{host}:{int(web.get('port', 8090))}"
-        self.web_enabled = bool(web.get("enabled", True)) and bool(web.get("password"))
-        self._auth = "Basic " + base64.b64encode(
-            f"{web.get('username', 'admin')}:{web.get('password', '')}".encode()).decode()
-        self.frigate_url = str(fr.get("api_url", "http://127.0.0.1:5000")).rstrip("/")
-        self.frigate_ui = str(fr.get("ui_url", "")).rstrip("/")
+        self.base = f"http://{host}:{web.port}"
+        self.web_enabled = web.enabled and bool(web.password)
+        self._auth = "Basic " + base64.b64encode(f"{web.username}:{web.password}".encode()).decode()
+        self.frigate_url = cfg.frigate.api_url
+        self.frigate_ui = cfg.frigate.ui_url
 
     # MARK: raw
 

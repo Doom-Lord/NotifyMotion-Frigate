@@ -15,8 +15,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, GLib, Gtk  # noqa: E402
 
-from notifymotion.audio import NAMES  # noqa: E402
-from notifymotion.config import SOUNDS  # noqa: E402
+from notifymotion.config import NAMES, SOUNDS  # noqa: E402
 
 from .client import run_async  # noqa: E402
 
@@ -40,7 +39,7 @@ def lan_ip() -> str:
         return "this-laptop"
 
 
-def autostart_file(path: Path, exec_line: str, name: str) -> str:
+def autostart_file(exec_line: str, name: str) -> str:
     return (f"[Desktop Entry]\nType=Application\nName={name}\nExec={exec_line}\nIcon=com.doomlord.NotifyMotion\n"
             "X-GNOME-Autostart-enabled=true\nNoDisplay=false\n")
 
@@ -419,7 +418,7 @@ class SettingsWindow(Adw.Window):
         exe = Path.home() / ".local/bin/notifymotion-tray"
         if on:
             AUTOSTART.mkdir(parents=True, exist_ok=True)
-            TRAY_DESKTOP.write_text(autostart_file(TRAY_DESKTOP, str(exe), "NotifyMotion tray icon"))
+            TRAY_DESKTOP.write_text(autostart_file(str(exe), "NotifyMotion tray icon"))
             subprocess.Popen([str(exe)], start_new_session=True) if exe.exists() else None
         else:
             TRAY_DESKTOP.unlink(missing_ok=True)
@@ -428,7 +427,7 @@ class SettingsWindow(Adw.Window):
     def _set_app_login(self, on: bool) -> None:
         if on:
             AUTOSTART.mkdir(parents=True, exist_ok=True)
-            APP_DESKTOP.write_text(autostart_file(APP_DESKTOP, str(Path.home() / ".local/bin/notifymotion-app"),
+            APP_DESKTOP.write_text(autostart_file(str(Path.home() / ".local/bin/notifymotion-app"),
                                                   "NotifyMotion"))
         else:
             APP_DESKTOP.unlink(missing_ok=True)
@@ -467,7 +466,7 @@ class SettingsWindow(Adw.Window):
         self.spin(z, "Cooldown", ["zone", "cooldown_seconds"], 0, 3600, 5, subtitle="seconds")
         self.spin(z, "Re-arm when empty for", ["zone", "rearm_after_empty_seconds"], 0, 600, 1,
                   subtitle="seconds: ends the cooldown early (0 = off)")
-        self.button_row(z, "Draw the Zone on the Live Picture…", lambda: (self.app.draw("zone"), self.close()),
+        self.button_row(z, "Draw the Zone on the Live Picture…", lambda: (self.app.draw(), self.close()),
                         icon="notifymotion-zone-symbolic")
 
     def _sound_rows(self, grp, path):

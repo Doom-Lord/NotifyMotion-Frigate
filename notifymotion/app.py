@@ -15,8 +15,8 @@ from pathlib import Path
 
 from . import VERSION
 from .alarm import Snooze, decide
-from .audio import NAMES, SoundPlayer
-from .config import Config, SoundCfg, pick_camera
+from .audio import SoundPlayer
+from .config import NAMES, Config, SoundCfg, pick_camera
 from .mqtt import Subscriber
 from .geometry import parse_coords
 from .rules import Rules, Trigger
@@ -63,7 +63,6 @@ class App:
         self.frigate_available: bool | None = None
         self.camera = {"online": None, "fps": None, "since": None, "error": None}
         self._camera_ok_at = time.monotonic()
-        self._only_camera: str | None = None    # Frigate's camera when it has just one (for "all cameras")
         self._stop = threading.Event()
         self.started_at = datetime.now()
         self._load()
@@ -93,17 +92,11 @@ class App:
                     continue
                 if not isinstance(e, dict):
                     continue
-                if "patch" in e:                 # an old change to an entry (the DVR's answer): not used now
-                    continue
                 self.history.append(e)
                 if isinstance(e.get("id"), int):
                     self._next_id = max(self._next_id, e["id"] + 1)
         except OSError:
             pass
-        for e in self.history:                   # entries from before ids (1.0): an id, so they can be deleted
-            if not isinstance(e.get("id"), int):
-                e["id"] = self._next_id
-                self._next_id += 1
 
     def _save(self) -> None:
         s = {"armed": self.armed, "snooze_until": self.snooze.until.isoformat() if self.snooze.until else None,
@@ -193,7 +186,6 @@ class App:
         except (OSError, ValueError) as e:
             self.zone_shape_error = f"Frigate's config not read: {e}"
             return
-        self._only_camera = pick_camera("", cams)
         name = pick_camera(cfg.frigate.camera, cams)
         cam = (cams.get(name) or {}) if name else {}
         det = cam.get("detect") or {}
@@ -268,7 +260,6 @@ class App:
             with urllib.request.urlopen(f"{self.cfg.frigate.api_url}/api/stats", timeout=5) as r:
                 stats = json.loads(r.read())
             cams = stats.get("cameras", {})
-            self._only_camera = pick_camera("", cams)
             vals = [cams.get(cam, {}).get("camera_fps")] if cam else [c.get("camera_fps") for c in cams.values()]
             vals = [float(v) for v in vals if isinstance(v, (int, float))]
             fps = min(vals) if vals else None
@@ -390,7 +381,6 @@ class App:
                 "mute_until": self.snooze.until.isoformat(timespec="minutes") if self.snooze.until else None,
                 "mute_until_rearmed": self.snooze.until_rearmed,
                 "playing": sorted(self.player.playing),
-                "speaker": self.player.speaker_status("usb"),
                 "outputs": {"laptop": self.player.speaker_status("laptop"), "usb": self.player.speaker_status("usb")},
                 "mqtt": self.mqtt.connected,
                 "frigate": self.frigate_available,

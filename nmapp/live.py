@@ -10,9 +10,9 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gtk  # noqa: E402
 
+from notifymotion.geometry import Point, contain_rect, nearest  # noqa: E402
 from notifymotion.overlay import Painter, paint  # noqa: E402
 
-from .geometry import Point, contain_rect, nearest  # noqa: E402
 HANDLE = 7.0
 HIT = 16.0
 MAX_ZONE_POINTS = 24
@@ -38,7 +38,7 @@ class LiveView(Gtk.Overlay):
         self.alarm_zone = ""
         self.zone_on = True
 
-        self.mode: str | None = None                 # None | "zone"
+        self.drawing = False                         # the zone is being drawn
         self.edit: list[Point] = []
         self.undo: list[list[Point]] = []
         self.on_edit_changed = lambda: None
@@ -94,14 +94,14 @@ class LiveView(Gtk.Overlay):
 
     # MARK: editing
 
-    def begin(self, mode: str, points: list[Point]) -> None:
-        self.mode, self.edit, self.undo = mode, list(points), []
+    def begin(self, points: list[Point]) -> None:
+        self.drawing, self.edit, self.undo = True, list(points), []
         self.area.set_cursor(Gdk.Cursor.new_from_name("crosshair"))
         self.area.queue_draw()
         self.on_edit_changed()
 
     def end(self) -> None:
-        self.mode, self.edit, self.undo = None, [], []
+        self.drawing, self.edit, self.undo = False, [], []
         self.area.set_cursor(None)
         self.area.queue_draw()
         self.on_edit_changed()
@@ -131,7 +131,7 @@ class LiveView(Gtk.Overlay):
         return nearest(self.edit, self._to_norm(x, y), HIT / rh, rw / rh)
 
     def _drag_begin(self, g, x, y):
-        if not self.mode:
+        if not self.drawing:
             return
         idx = self._hit(x, y)
         self._push_undo()
@@ -148,7 +148,7 @@ class LiveView(Gtk.Overlay):
         self.on_edit_changed()
 
     def _drag_update(self, g, dx, dy):
-        if self.mode and self._drag_idx is not None and self._drag_idx < len(self.edit):
+        if self.drawing and self._drag_idx is not None and self._drag_idx < len(self.edit):
             self.edit[self._drag_idx] = self._to_norm(self._drag_start[0] + dx, self._drag_start[1] + dy)
             self.area.queue_draw()
 
@@ -158,7 +158,7 @@ class LiveView(Gtk.Overlay):
             self.on_edit_changed()
 
     def _right_click(self, g, n, x, y):
-        if not self.mode:
+        if not self.drawing:
             return
         idx = self._hit(x, y)
         if idx is not None:
@@ -168,22 +168,22 @@ class LiveView(Gtk.Overlay):
             self.on_edit_changed()
 
     def _hover(self, c, x, y):
-        if self.mode:
+        if self.drawing:
             self.area.set_cursor(Gdk.Cursor.new_from_name("grab" if self._hit(x, y) is not None else "crosshair"))
 
     # MARK: drawing
 
     def _draw(self, area, cr, w, h):
-        if not self.has_frame and not self.mode:
+        if not self.has_frame and not self.drawing:
             return
         rx, ry, rw, rh = self._rect()
 
         painter = Painter(cr, (rx, ry, rw, rh))
         px = painter.px
-        paint(painter, self.zones, self.alarm_zone, self.zone_on, edit_mode=self.mode, edit=self.edit)
+        paint(painter, self.zones, self.alarm_zone, self.zone_on, self.edit if self.drawing else None)
 
         # handles
-        if self.mode:
+        if self.drawing:
             for p in self.edit:
                 x, y = px(p)
                 cr.arc(x, y, HANDLE, 0, 2 * math.pi)

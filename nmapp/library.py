@@ -370,9 +370,6 @@ class LibraryWindow(Adw.Window):
         if not self.shown or self.nav.get_visible_page() is not self.detail:
             return
         e = self.shown[self.detail_index]
-        if not isinstance(e.get("id"), int):
-            self._toast("This alarm can't be deleted: restart the service (it's older than this app)")
-            return
         when = datetime.fromisoformat(e["time"]).strftime("%d %b %H:%M:%S") if e.get("time") else ""
         self._confirm("Delete this alarm?",
                       f"{event_text(e, self.zone_name)}, {when}, goes from NotifyMotion's Library. "

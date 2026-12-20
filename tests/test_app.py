@@ -10,7 +10,7 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
-from nmapp.geometry import contain_rect, coords_str, nearest, parse_coords
+from notifymotion.geometry import contain_rect, coords_str, nearest, parse_coords
 from notifymotion.app import App
 from notifymotion.config import load, save, to_dict, write_default
 from notifymotion.web import serve
@@ -113,15 +113,15 @@ class SettingsApiTests(unittest.TestCase):
             self.app._remember({"time": "2026-12-20T11:00:00", "source": "zone", "label": "person"})
         self.assertGreater(self.call("/api/history")[0]["id"], max(ids))      # ids are never reused
 
-    def test_old_entries_get_ids_when_loaded(self):
+    def test_ids_continue_after_a_restart(self):
         d = Path(self.tmp.name) / "old"
         d.mkdir()
-        (d / "history.jsonl").write_text('{"time": "2026-12-19T10:00:00", "source": "zone"}\n'
-                                         '{"id": 7, "time": "2026-12-19T11:00:00", "source": "zone"}\n'
-                                         '{"id": 7, "patch": {"dvr": "sent"}}\n')
+        (d / "history.jsonl").write_text('{"id": 7, "time": "2026-12-19T11:00:00", "source": "zone"}\n')
         with mock.patch("notifymotion.audio.list_sinks", return_value=[]):
             app = App(self.cfg, d)
-        self.assertEqual(sorted(e["id"] for e in app.history), [7, 8])
+        with app.lock:
+            app._remember({"time": "2026-12-20T11:00:00", "source": "zone", "label": "person"})
+        self.assertEqual([e["id"] for e in app.history], [7, 8])
         self.assertEqual(app.delete_history({8}), 1)
         self.assertEqual([e["id"] for e in app.history], [7])
 

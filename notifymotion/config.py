@@ -13,6 +13,8 @@ from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from .geometry import ZONE_RULES
+
 log = logging.getLogger("notifymotion.config")
 _warnings: ContextVar[list[str] | None] = ContextVar("config_warnings", default=None)
 
@@ -27,10 +29,11 @@ def _warn(text: str) -> None:
 VEHICLES = frozenset({"car", "motorcycle", "bus", "truck"})
 MODES = ("once", "twice", "loop")
 OUTPUTS = ("laptop", "usb")    # where an alarm rings: the laptop's speakers, the UGREEN USB card
-SPEAKERS = OUTPUTS
 OLD_OUTPUTS = ("dvr",)         # in configs from before 1.2 (the DVR channel): dropped when read
-SOUNDS = ("soft-chime", "doorbell", "triple-beep", "urgent-beep", "siren-sweep", "bell-ding", "gentle-ping",
-          "modern-buzzer")
+NAMES = {"soft-chime": "Soft chime", "doorbell": "Two-tone doorbell", "triple-beep": "Triple beep",
+         "urgent-beep": "Urgent beep", "siren-sweep": "Siren sweep", "bell-ding": "Bell ding",
+         "gentle-ping": "Gentle ping", "modern-buzzer": "Modern buzzer"}   # the bundled tones: sounds/<key>.wav
+SOUNDS = tuple(NAMES)
 
 
 def config_dir() -> Path:
@@ -146,18 +149,10 @@ def _valid_outputs(v: list) -> bool:
     return all(x in OUTPUTS + OLD_OUTPUTS for x in v) and len(set(v)) == len(v)
 
 
-def _old_outputs(t: dict, usb_spec: str) -> list[str]:
-    """outputs for a config from before them: the one `speaker` (empty = the USB card)."""
-    sp = t.get("speaker", "") if isinstance(t.get("speaker", ""), str) else ""
-    return ["usb"] if not sp or sp == usb_spec or "usb" in sp.casefold() else ["laptop"]
-
-
-def _sound(t: dict, d: SoundCfg, where: str, old: list[str] | None = None) -> SoundCfg:
-    """`old`: the outputs to use when the table has none (a config written before outputs existed)."""
+def _sound(t: dict, d: SoundCfg, where: str) -> SoundCfg:
     if not isinstance(t, dict):
         return d
-    outputs = d.outputs if "outputs" in t or old is None or not t else old
-    outputs = _take(t, "outputs", list(outputs), where, _valid_outputs)
+    outputs = _take(t, "outputs", list(d.outputs), where, _valid_outputs)
     return SoundCfg(
         sound=_take(t, "sound", d.sound, where, lambda v: v in SOUNDS),
         volume=_take(t, "volume", d.volume, where, lambda v: 0 <= v <= 1),
@@ -204,7 +199,6 @@ def _parse(raw: dict) -> Config:
         one_alarm_at_a_time=_take(a, "one_alarm_at_a_time", d.one_alarm_at_a_time, "audio"),
         loop_max_seconds=_take(a, "loop_max_seconds", d.loop_max_seconds, "audio", lambda v: 5 <= v <= 3600),
     )
-    usb = c.audio.speaker
     z, d = _section(raw, "zone"), c.zone
     c.zone = ZoneCfg(
         enabled=_take(z, "enabled", d.enabled, "zone"),
@@ -214,9 +208,8 @@ def _parse(raw: dict) -> Config:
         cooldown_seconds=_take(z, "cooldown_seconds", d.cooldown_seconds, "zone", lambda v: v >= 0),
         rearm_after_empty_seconds=_take(z, "rearm_after_empty_seconds", d.rearm_after_empty_seconds, "zone",
                                         lambda v: v >= 0),
-        rule=_take(z, "rule", d.rule, "zone", lambda v: v in ("feet", "legs", "any")),
-        sound=_sound(z.get("sound", {}), d.sound, "zone.sound",
-                     _old_outputs(z.get("sound", {}), usb)),
+        rule=_take(z, "rule", d.rule, "zone", lambda v: v in ZONE_RULES),
+        sound=_sound(z.get("sound", {}), d.sound, "zone.sound"),
     )
     w, d = _section(raw, "web"), c.web
     c.web = WebCfg(
@@ -230,8 +223,7 @@ def _parse(raw: dict) -> Config:
     c.health = HealthCfg(
         offline_after_seconds=_take(h, "offline_after_seconds", d.offline_after_seconds, "health", lambda v: v >= 15),
         offline_alarm_when_disarmed=_take(h, "offline_alarm_when_disarmed", d.offline_alarm_when_disarmed, "health"),
-        offline_sound=_sound(h.get("offline_sound", {}), d.offline_sound, "health.offline_sound",
-                             _old_outputs(h.get("offline_sound", {}), usb)),
+        offline_sound=_sound(h.get("offline_sound", {}), d.offline_sound, "health.offline_sound"),
     )
     return c
 
@@ -298,7 +290,7 @@ def save(c: Config, path: Path) -> None:
 
 def write_default(path: Path) -> None:
     """First run: the commented default config with a fresh control-page password, readable by this user only."""
-    text = DEFAULT_TOML.replace("@PASSWORD@", secrets.token_urlsafe(12))
+    text = DEFAULT_TOML.replace("@PASSWORD@", secrets.token_urlsafe(12)).replace("@SOUNDS@", " ".join(SOUNDS))
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w") as fh:
@@ -307,7 +299,7 @@ def write_default(path: Path) -> None:
 
 DEFAULT_TOML = """\
 # NotifyMotion for Frigate. Restart after editing:  systemctl --user restart notifymotion
-# Sounds: soft-chime doorbell triple-beep urgent-beep siren-sweep bell-ding gentle-ping modern-buzzer
+# Sounds: @SOUNDS@
 # Modes: once | twice | loop (until Stop on the control page, at most audio.loop_max_seconds)
 
 [frigate]

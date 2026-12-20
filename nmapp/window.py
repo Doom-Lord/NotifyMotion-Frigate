@@ -13,7 +13,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
 from .client import ApiError, run_async  # noqa: E402
-from .geometry import coords_str, parse_coords  # noqa: E402
+from notifymotion.geometry import coords_str, parse_coords  # noqa: E402
 from .live import LiveView  # noqa: E402
 
 FRAME_EVERY_MS = 250
@@ -55,8 +55,6 @@ def when(iso: str) -> str:
 def event_text(e: dict, zone_name: str = "") -> str:
     if e.get("source") == "camera":
         return f"camera {e.get('result', '')}"
-    if e.get("source") == "line":                   # from before the line was removed (1.2)
-        return f"{e.get('label', '')} crossed the line"
     return f"{e.get('label', '')} in {zone_name or 'the zone'}"
 
 
@@ -214,7 +212,7 @@ class MainWindow(Adw.ApplicationWindow):
         want = (self.cfg or {}).get("frigate", {}).get("camera")
         cam = want if want in self._cameras else (self._cameras[0] if self._cameras else None)
         if cam and cam != self.camera:
-            if self.live.mode:
+            if self.live.drawing:
                 self.cancel_drawing()
             self.camera = cam
             self.live.clear_frame(f"Loading {cam}…")
@@ -282,7 +280,7 @@ class MainWindow(Adw.ApplicationWindow):
         if now - self._stats_at >= STATS_EVERY_S:
             self._stats_at = now
             run_async(self.api.frigate_stats, done=self._got_stats, error=lambda e: None)
-        if now - self._frigate_cfg_at >= FRIGATE_CONFIG_EVERY_S and not self.live.mode:
+        if now - self._frigate_cfg_at >= FRIGATE_CONFIG_EVERY_S and not self.live.drawing:
             self.reload_frigate()
         return True
 
@@ -331,7 +329,7 @@ class MainWindow(Adw.ApplicationWindow):
         if st:
             dot(self.st_frigate, "Frigate", st.get("frigate") is not False and st["camera"].get("online") is not False)
             dot(self.st_link, "Alarm link", bool(st.get("mqtt")))
-            sp = st["speaker"]
+            sp = st["outputs"]["usb"]
             dot(self.st_speaker, f"Speaker: {sp['name']}" if sp["connected"] else f"Speaker missing → {sp['name']}",
                 sp["connected"])
             hist = [e for e in st.get("history", []) if e.get("source") != "camera"]
@@ -359,9 +357,9 @@ class MainWindow(Adw.ApplicationWindow):
             text, button, action = "The NotifyMotion service isn't answering: alarms may not ring.", "Start", "start"
         elif st["camera"].get("online") is False:
             text = f"Camera {st['camera']['name']} is offline: {st['camera'].get('error') or 'no frames'}"
-        elif not st["speaker"]["connected"]:
-            text, button, action = (f"Alarm speaker “{st['speaker']['configured']}” is not connected: alarms play on "
-                                    f"{st['speaker']['name']}."), "Settings", "settings"
+        elif not (usb := st["outputs"]["usb"])["connected"]:
+            text, button, action = (f"Alarm speaker “{usb['configured']}” is not connected: alarms play on "
+                                    f"{usb['name']}."), "Settings", "settings"
         elif self.cfg and self.frigate_cfg and self.cfg["zone"]["enabled"] and self.cfg["zone"]["name"] not in zones:
             text, button, action = (f"Frigate has no zone “{self.cfg['zone']['name']}” on camera {alarm_cam}: the zone "
                                     f"can't ring."), "Choose Zone", "settings-detection"
@@ -369,7 +367,7 @@ class MainWindow(Adw.ApplicationWindow):
         if text:
             self.banner.set_title(text)
             self.banner.set_button_label(button)
-        self.banner.set_revealed(bool(text) and not self.live.mode)
+        self.banner.set_revealed(bool(text) and not self.live.drawing)
 
     def _banner_clicked(self, *_):
         a = self._banner_action
@@ -382,7 +380,7 @@ class MainWindow(Adw.ApplicationWindow):
 
     # MARK: drawing
 
-    def start_drawing(self, kind: str = "zone") -> None:
+    def start_drawing(self) -> None:
         if not self.cfg or not self.camera:
             self.toast("Still connecting: try again in a moment")
             return
@@ -394,13 +392,13 @@ class MainWindow(Adw.ApplicationWindow):
         self.zone_name.set_text(name)
         pts = self.camera_zones().get(name, [])
         self.edit_hint.set_label("Click to add points, drag to move, right-click a point to remove it.")
-        self.live.begin(kind, pts)
+        self.live.begin(pts)
         self.edit_bar.set_reveal_child(True)
         self.banner.set_revealed(False)
 
     def _edit_changed(self) -> None:
         n = len(self.live.edit)
-        self.save_btn.set_sensitive(self.live.mode == "zone" and n >= 3)
+        self.save_btn.set_sensitive(self.live.drawing and n >= 3)
 
     def cancel_drawing(self) -> None:
         self.live.end()
@@ -409,8 +407,8 @@ class MainWindow(Adw.ApplicationWindow):
         self._render_banner(None)
 
     def save_drawing(self) -> None:
-        kind, pts, cam = self.live.mode, list(self.live.edit), self.camera
-        if not kind or not self.cfg or not cam:
+        pts, cam = list(self.live.edit), self.camera
+        if not self.live.drawing or not self.cfg or not cam:
             return
         cfg = copy.deepcopy(self.cfg)
         name = self.zone_name.get_text().strip()
@@ -433,13 +431,13 @@ class MainWindow(Adw.ApplicationWindow):
             except Exception as e:
                 undo = {n: _zone_value(before[n]) for n in zones if n in (before or {})}
                 if before is not None and not undo:     # new zone names: unused until saved here
-                    raise ApiError(f"{e}. Frigate has the new {kind}, unused until it's saved here") from e
+                    raise ApiError(f"{e}. Frigate has the new zone, unused until it's saved here") from e
                 try:
                     if before is None:
                         raise ApiError("Frigate's old zones weren't read")
                     self.api.set_zones(cam, undo)
                 except Exception as e2:  # noqa: BLE001
-                    raise ApiError(f"{e}. Frigate keeps the new {kind} ({e2}): save again to match them") from e
+                    raise ApiError(f"{e}. Frigate keeps the new zone ({e2}): save again to match them") from e
                 raise ApiError(f"{e}. Frigate's zones were put back") from e
 
         def done(r):
@@ -455,7 +453,7 @@ class MainWindow(Adw.ApplicationWindow):
         run_async(write, done=done, error=error)
 
     def _key(self, c, keyval, keycode, state):
-        if not self.live.mode:
+        if not self.live.drawing:
             return False
         if keyval == Gdk.KEY_Escape:
             self.cancel_drawing()

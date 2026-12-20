@@ -18,14 +18,11 @@ import wave
 from pathlib import Path
 
 from .alarm import next_play
-from .config import SOUNDS, SPEAKERS, AudioCfg
+from .config import OUTPUTS, SOUNDS, AudioCfg
 
 log = logging.getLogger("notifymotion.audio")
 
 SOUND_DIR = Path(__file__).resolve().parent.parent / "sounds"
-NAMES = {"soft-chime": "Soft chime", "doorbell": "Two-tone doorbell", "triple-beep": "Triple beep",
-         "urgent-beep": "Urgent beep", "siren-sweep": "Siren sweep", "bell-ding": "Bell ding",
-         "gentle-ping": "Gentle ping", "modern-buzzer": "Modern buzzer"}
 POLL = 2.0
 NOWHERE = False      # target_for: this output has nowhere to play (the USB card is unplugged, no fallback)
 
@@ -285,7 +282,7 @@ class SoundPlayer:
         if sound not in SOUNDS or not (SOUND_DIR / f"{sound}.wav").exists():
             log.error("sound %s not found", sound)
             return []
-        speakers = tuple(o for o in SPEAKERS if o in outputs)
+        speakers = tuple(o for o in OUTPUTS if o in outputs)
         targets: dict[str | None, str] = {}            # sink -> output; one playback per sink
         for o in speakers:
             t = self.target_for(o, speakers)

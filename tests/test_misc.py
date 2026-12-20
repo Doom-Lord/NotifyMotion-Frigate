@@ -224,16 +224,7 @@ if __name__ == "__main__":
 
 
 class OutputsTests(unittest.TestCase):
-    """The two outputs: old configs carry over; the USB card falls back to the laptop; one playback per sink."""
-
-    def test_old_config_carries_over(self):
-        from notifymotion.config import parse
-        c = parse({"audio": {"speaker": "usb"},
-                   "zone": {"sound": {"sound": "doorbell", "speaker": ""}},
-                   "health": {"offline_sound": {"speaker": "alsa_output.pci-0000_00_1f.3"}},
-                   "dvr": {"send_zone": True, "send_line": False}})
-        self.assertEqual(c.zone.sound.outputs, ["usb"])
-        self.assertEqual(c.health.offline_sound.outputs, ["laptop"])
+    """The two outputs: old DVR outputs are dropped; the USB card falls back to the laptop; one playback per sink."""
 
     def test_new_config_and_bad_outputs(self):
         from notifymotion.config import parse

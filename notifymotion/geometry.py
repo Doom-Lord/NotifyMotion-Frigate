@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Picture fitting, zone coordinates and the crossing line's two strips. Pure; points are (x, y) in 0..1."""
+"""Picture fitting, zone coordinates and the box-in-zone tests. Pure; points are (x, y) in 0..1."""
 from __future__ import annotations
 
 import math
