@@ -124,6 +124,33 @@ def test_settings_a_dvr_pushes_are_accepted_and_unknown_requests_fault(server):
     assert code == 400 and "ActionNotSupported" in ET.tostring(body).decode()
 
 
+def test_no_audio_is_answered_the_onvif_way_without_a_warning(server):
+    import logging
+    _, port = server
+    code, body = soap(port, "<trt:GetAudioEncoderConfigurationOptions/>", "/onvif/media_service")
+    assert code == 200 and body.find("trt:GetAudioEncoderConfigurationOptionsResponse/trt:Options", NS) is not None
+    records = []
+    h = logging.Handler(logging.INFO)
+    h.emit = records.append
+    lg = logging.getLogger("notifymotion.dvr")
+    old_level = lg.level
+    lg.addHandler(h)
+    lg.setLevel(logging.INFO)
+    try:
+        for _ in range(3):
+            code, body = soap(port, "<trt:GetAudioEncoderConfiguration><trt:ConfigurationToken>a</trt:ConfigurationToken>"
+                                    "</trt:GetAudioEncoderConfiguration>", "/onvif/media_service")
+            assert code == 400
+            values = [v.text for v in body.iter(f"{{{NS['s']}}}Value")]
+            assert values == ["s:Sender", "ter:InvalidArgVal", "ter:NoConfig"], values
+            soap(port, "<trt:GetOSDOptions/>", "/onvif/media_service")
+    finally:
+        lg.removeHandler(h)
+        lg.setLevel(old_level)
+    assert not [r for r in records if r.levelno >= logging.WARNING], [r.getMessage() for r in records]
+    assert sum("GetOSDOptions not supported" in r.getMessage() for r in records) == 1
+
+
 def test_a_dtd_is_refused(server):
     _, port = server
     req = urllib.request.Request(f"http://127.0.0.1:{port}/onvif/device_service",

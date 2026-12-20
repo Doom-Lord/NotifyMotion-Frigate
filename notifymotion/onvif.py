@@ -438,7 +438,10 @@ def notify_envelope(msgs: str) -> str:
 
 
 def fault(code: str, reason: str, sub: str = "ter:ActionNotSupported") -> str:
-    return envelope(f"<s:Fault><s:Code><s:Value>s:{code}</s:Value><s:Subcode><s:Value>{sub}</s:Value></s:Subcode>"
+    """A SOAP fault; `sub` may nest subcodes, outer first: "ter:InvalidArgVal/ter:NoConfig"."""
+    subs = sub.split("/")
+    nested = "".join(f"<s:Subcode><s:Value>{x}</s:Value>" for x in subs) + "</s:Subcode>" * len(subs)
+    return envelope(f"<s:Fault><s:Code><s:Value>s:{code}</s:Value>{nested}"
                     f"</s:Code><s:Reason><s:Text xml:lang=\"en\">{_xml(reason)}</s:Text></s:Reason></s:Fault>")
 
 
@@ -455,6 +458,7 @@ class OnvifServer:
         self.name = name
         self.events = MotionEvents()
         self.clients: set[str] = set()          # addresses seen, to log each DVR's first request once
+        self.unsupported: set[str] = set()      # operations asked for that we don't have, logged once each
         self._nonce = os.urandom(16).hex()
         self._httpd: ThreadingHTTPServer | None = None
         self.serial = hashlib.sha1(local_mac().encode()).hexdigest()[:12].upper()
@@ -512,7 +516,9 @@ class OnvifServer:
             return f"<{pfx}:{op}Response/>"
         fn = getattr(self, f"op_{op}", None)
         if fn is None:
-            log.info("ONVIF: %s not supported", op)
+            if op not in self.unsupported:      # DVRs ask for these at every connect: say so once
+                self.unsupported.add(op)
+                log.info("ONVIF: %s not supported", op)
             raise _Fault(f"{op} is not supported", "ter:ActionNotSupported")
         return fn(req=req, ns=ns, path=path, base=base, ip=ip, client=client)
 
@@ -701,6 +707,12 @@ class OnvifServer:
     def op_GetAudioEncoderConfigurations(self, **_) -> str:
         return "<trt:GetAudioEncoderConfigurationsResponse/>"
 
+    def op_GetAudioEncoderConfiguration(self, **_) -> str:
+        raise _Fault("No audio: there is no audio encoder configuration", "ter:InvalidArgVal/ter:NoConfig")
+
+    def op_GetAudioEncoderConfigurationOptions(self, **_) -> str:
+        return "<trt:GetAudioEncoderConfigurationOptionsResponse><trt:Options/></trt:GetAudioEncoderConfigurationOptionsResponse>"
+
     def op_GetAudioSourceConfigurations(self, **_) -> str:
         return "<trt:GetAudioSourceConfigurationsResponse/>"
 
@@ -816,6 +828,11 @@ class _Fault(Exception):
     pass
 
 
+# Faults that are the right answer, not a problem: an operation we don't have (no OSD), a configuration that
+# doesn't exist (no audio). Not worth a warning each time a DVR asks.
+EXPECTED_FAULTS = re.compile(r"<s:Value>ter:(?:ActionNotSupported|NoConfig)</s:Value>")
+
+
 def consumer_allowed(url: str, client: str) -> bool:
     """Push alarms only to the subscriber itself, or to another private LAN address (some DVRs announce another
     interface's address): never to public, loopback, unspecified, multicast or link-local addresses, nor to names."""
@@ -881,7 +898,7 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception:  # noqa: BLE001  a bug must not look like a network problem to the DVR
             log.exception("ONVIF: %s from %s failed", op, ip)
             code, text = 500, fault("Receiver", "Internal error", "ter:Action")
-        if code != 200:
+        if code != 200 and not EXPECTED_FAULTS.search(text):
             log.warning("ONVIF: %s from %s -> HTTP %d", op, ip, code)
         self._send(code, text.encode(), "application/soap+xml; charset=utf-8",
                    self._challenge() if code == 401 else ())
