@@ -27,7 +27,7 @@ def run_async(fn, *args, done=None, error=None):
             r = fn(*args)
         except Exception as e:  # noqa: BLE001 - every failure goes to the UI
             if error:
-                GLib.idle_add(lambda: (error(e), False)[1])
+                GLib.idle_add(lambda e=e: (error(e), False)[1])   # e=e: Python unbinds e when the except ends
             return
         if done:
             GLib.idle_add(lambda: (done(r), False)[1])
