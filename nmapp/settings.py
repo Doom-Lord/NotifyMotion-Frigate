@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Settings: General, Camera, Detection, Alarm, Schedule, Control page. Edits a copy of the service's config;
-Save sends it to the service (which applies it at once, or restarts itself for MQTT / control-page changes)."""
+"""Settings: General, Camera, Detection, Alarm, DVR, Phone. Edits a copy of the service's config; each tab's
+Save button sends that tab's changes to the service (which applies them at once, or restarts itself for MQTT /
+control-page changes)."""
 from __future__ import annotations
 
 import copy
@@ -27,7 +28,7 @@ DIRECTIONS = [("both", "Both ways"), ("a_to_b", "A → B"), ("b_to_a", "B → A"
 ZONE_RULES = [("feet", "Feet inside"), ("legs", "Legs inside"), ("any", "Any overlap")]
 PAGES = [("general", "General", "preferences-system-symbolic"), ("camera", "Camera", "camera-web-symbolic"),
          ("detection", "Detection", "find-location-symbolic"), ("alarm", "Alarm", "audio-speakers-symbolic"),
-         ("schedule", "Schedule", "alarm-symbolic"), ("dvr", "DVR", "video-display-symbolic"),
+         ("dvr", "DVR", "video-display-symbolic"),
          ("web", "Phone", "phone-symbolic")]
 
 
@@ -54,6 +55,9 @@ class SettingsWindow(Adw.Window):
         self.speakers: dict = {"sinks": []}
         self.frigate_cfg: dict | None = None
         self._loading = False
+        self._building: str | None = None              # the page being built: _get records its paths
+        self.page_paths: dict[str, list[tuple]] = {}   # page -> the config paths its rows edit
+        self.save_btns: dict[str, Gtk.Button] = {}
 
         header = Adw.HeaderBar()
         self.stack = Adw.ViewStack(vexpand=True)
@@ -61,10 +65,6 @@ class SettingsWindow(Adw.Window):
         self.revert_btn = Gtk.Button(label="Revert", sensitive=False)
         self.revert_btn.connect("clicked", lambda *_: self.revert())
         header.pack_start(self.revert_btn)
-        self.save_btn = Gtk.Button(label="Save", sensitive=False, css_classes=["suggested-action"],
-                                   tooltip_text="Save (Ctrl+S)")
-        self.save_btn.connect("clicked", lambda *_: self.save())
-        header.pack_end(self.save_btn)
         self.toasts = Adw.ToastOverlay(child=self.stack)
         tv = Adw.ToolbarView()
         tv.add_top_bar(header)
@@ -79,7 +79,7 @@ class SettingsWindow(Adw.Window):
 
         keys = Gtk.ShortcutController()
         keys.add_shortcut(Gtk.Shortcut.new(Gtk.ShortcutTrigger.parse_string("<Control>s"),
-                                           Gtk.CallbackAction.new(lambda *_: (self.save(), True)[1])))
+                                           Gtk.CallbackAction.new(lambda *_: (self.save(self.stack.get_visible_child_name()), True)[1])))
         keys.add_shortcut(Gtk.Shortcut.new(Gtk.ShortcutTrigger.parse_string("Escape"),
                                            Gtk.CallbackAction.new(lambda *_: (self.close(), True)[1])))
         self.add_controller(keys)
@@ -117,25 +117,52 @@ class SettingsWindow(Adw.Window):
         self._want_page = name if name in self.pages else "general"
         self.stack.set_visible_child_name(self._want_page)
 
+    @staticmethod
+    def _at(d, path):
+        for k in path:
+            d = d[k]
+        return d
+
+    def _page_dirty(self, name: str) -> bool:
+        if not self.cfg or not self.saved:
+            return False
+        for path in self.page_paths.get(name, []):
+            try:
+                if self._at(self.cfg, path) != self._at(self.saved, path):
+                    return True
+            except (KeyError, TypeError):
+                return True
+        return False
+
     def _dirty(self) -> None:
         if self._loading:
             return
-        dirty = self.cfg != self.saved
-        self.save_btn.set_sensitive(dirty)
-        self.revert_btn.set_sensitive(dirty)
+        self.revert_btn.set_sensitive(self.cfg != self.saved)
+        for name, btn in self.save_btns.items():
+            dirty = self._page_dirty(name)
+            btn.set_sensitive(dirty)
+            self.stack.get_page(self.pages[name]).set_needs_attention(dirty)   # a dot on tabs with unsaved changes
 
     def revert(self) -> None:
         self.cfg = copy.deepcopy(self.saved)
         self.build()
 
-    def save(self, close_after: bool = False) -> None:
-        """Save the changes; with close_after, close the window once they are saved (not when that fails)."""
-        if not self.cfg or self.cfg == self.saved:
+    def save(self, page: str | None = None, close_after: bool = False) -> None:
+        """Save one tab's changes (page), or all of them (page None); with close_after, close the window once they
+        are saved (not when that fails). Unsaved changes on the other tabs stay unsaved."""
+        if not self.cfg or self.cfg == self.saved or (page and not self._page_dirty(page)):
             if close_after:
                 self.close()
             return
-        self.save_btn.set_sensitive(False)
-        cfg = copy.deepcopy(self.cfg)
+        if page is None:
+            cfg = copy.deepcopy(self.cfg)
+        else:
+            cfg = copy.deepcopy(self.saved)
+            for path in self.page_paths.get(page, []):
+                parent = self._at(cfg, path[:-1])
+                parent[path[-1]] = copy.deepcopy(self._at(self.cfg, path))
+        for btn in self.save_btns.values():
+            btn.set_sensitive(False)
 
         def done(r):
             self.saved = cfg
@@ -176,7 +203,7 @@ class SettingsWindow(Adw.Window):
                 self.saved = self.cfg
                 self.close()
             elif resp == "save":
-                self.save(close_after=True)
+                self.save(None, close_after=True)
         d.connect("response", answered)
         d.present(self)
         return True
@@ -184,6 +211,8 @@ class SettingsWindow(Adw.Window):
     # MARK: row helpers (bound to a path in self.cfg)
 
     def _get(self, path):
+        if self._building and tuple(path) not in self.page_paths[self._building]:
+            self.page_paths[self._building].append(tuple(path))
         d = self.cfg
         for k in path:
             d = d[k]
@@ -282,9 +311,13 @@ class SettingsWindow(Adw.Window):
             return
         self._loading = True
         visible = self.stack.get_visible_child_name() or self._want_page
+        self.save_btns.clear()
         for name, page in self.pages.items():
             fresh = Adw.PreferencesPage()
+            self._building, self.page_paths[name] = name, []
             getattr(self, f"_page_{name}")(fresh)
+            self._building = None
+            self._add_save_button(fresh, name)
             self.stack.remove(page)
             title, icon = next((t, i) for n, t, i in PAGES if n == name)
             self.stack.add_titled_with_icon(fresh, name, title, icon)
@@ -292,6 +325,17 @@ class SettingsWindow(Adw.Window):
         self.stack.set_visible_child_name(visible)
         self._loading = False
         self._dirty()
+
+    def _add_save_button(self, page: Adw.PreferencesPage, name: str) -> None:
+        """The tab's own Save button, below its settings."""
+        title = next(t for n, t, _ in PAGES if n == name)
+        btn = Gtk.Button(label=f"Save {title} Settings", sensitive=False, halign=Gtk.Align.END,
+                         css_classes=["suggested-action", "pill"], tooltip_text="Save this tab (Ctrl+S)")
+        btn.connect("clicked", lambda *_: self.save(name))
+        g = Adw.PreferencesGroup()
+        g.add(btn)
+        page.add(g)
+        self.save_btns[name] = btn
 
     def _cameras(self) -> list[str]:
         return list((self.frigate_cfg or {}).get("cameras", {}))
@@ -438,15 +482,6 @@ class SettingsWindow(Adw.Window):
                   subtitle="ms, so a sleeping USB card doesn't cut off the start", as_int=True)
         self.switch(s, "One alarm at a time", ["audio", "one_alarm_at_a_time"])
         self.spin(s, "Loop stops after", ["audio", "loop_max_seconds"], 5, 3600, 5, subtitle="seconds (safety limit)")
-
-    def _page_schedule(self, page):
-        g = Adw.PreferencesGroup(title="Arm on a schedule",
-                                 description="Arms and disarms at these times every day. You can still change it by "
-                                             "hand in between.")
-        page.add(g)
-        self.switch(g, "Use the schedule", ["schedule", "enabled"])
-        self.entry(g, "Arm at (HH:MM)", ["schedule", "arm_at"])
-        self.entry(g, "Disarm at (HH:MM)", ["schedule", "disarm_at"])
 
     def _page_dvr(self, page):
         d = self.cfg.get("dvr")
