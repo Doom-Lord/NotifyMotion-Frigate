@@ -41,7 +41,7 @@ page**. It is the Linux successor of NotifyMotion for Intel Macs, which did the 
 - **Alarm Library**: every alarm, rang or silent, with Frigate's pictures; filters by day, kind, people /
   vehicles and result; a large view with ← / →, **Open in Frigate**, and **Delete** (or clear the whole Library;
   Frigate keeps its own events and recordings).
-- **Tray icon**: armed / muted / ringing at a glance, arm, mute and stop from the panel, a notification for each
+- **Tray icon**: armed / muted / ringing at a glance, arm, mute and stop from the panel, a silent notification for each
   alarm.
 - **Phone page** on your home Wi-Fi (password protected): arm, mute, **STOP SOUND**, test sounds, recent alarms.
 
@@ -228,6 +228,7 @@ NotifyMotion is made for a trusted home network. **Never forward its port 8090 t
 | The zone never rings | the zone name in Settings → Detection must exist in Frigate for that camera (the app shows a banner if not) |
 | People are missed | Frigate's detect size must match the sub-stream; try detecting on the main stream |
 | The phone can't reach the laptop | a firewall: `sudo ufw allow 8090/tcp` |
+| Other apps' sounds play on the alarm speaker | the USB card became the default output when it was plugged in: Settings → Sound → Output → the laptop's speakers (`wpctl set-default <id>`, ids from `wpctl status`). Alarms still use the speakers picked in NotifyMotion |
 
 ## Development
 ```sh

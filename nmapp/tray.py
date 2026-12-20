@@ -171,6 +171,8 @@ class Tray:
         n = Notify.Notification.new(title, body, icon)
         n.set_urgency(Notify.Urgency.NORMAL)
         n.set_timeout(15000 if urgent else 8000)
+        # silent: the desktop's notification sound plays on the default output, which may be the alarm's USB speaker
+        n.set_hint("suppress-sound", GLib.Variant.new_boolean(True))
         try:
             n.show()
         except GLib.Error:
