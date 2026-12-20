@@ -434,7 +434,7 @@ class SettingsWindow(Adw.Window):
             APP_DESKTOP.unlink(missing_ok=True)
 
     def _page_camera(self, page):
-        g = Adw.PreferencesGroup(title="Camera", description="The Frigate camera whose zone rings the alarm.")
+        g = Adw.PreferencesGroup(title="Camera", description="The Frigate camera whose zone rings the alarm, and the one the main window shows.")
         page.add(g)
         self.combo(g, "Alarm camera", ["frigate", "camera"],
                    [("", "All cameras")] + [(c, c) for c in self._cameras()])

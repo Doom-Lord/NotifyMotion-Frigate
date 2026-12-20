@@ -121,10 +121,6 @@ class MainWindow(Adw.ApplicationWindow):
                                    tooltip_text="Settings (Ctrl+,)"))
         header.pack_end(Gtk.Button(icon_name="notifymotion-gallery-symbolic", action_name="app.library",
                                    tooltip_text="Alarm library (Ctrl+L)"))
-        self.cam_model = Gtk.StringList()
-        self.cam_dd = Gtk.DropDown(model=self.cam_model, tooltip_text="Camera shown")
-        self.cam_dd.connect("notify::selected", self._camera_chosen)
-        header.pack_end(self.cam_dd)
 
         # content
         self.banner = Adw.Banner(revealed=False, use_markup=False)
@@ -195,6 +191,7 @@ class MainWindow(Adw.ApplicationWindow):
     def reload_config(self, then=None) -> None:
         def done(cfg):
             self.cfg = cfg
+            self._follow_camera()
             self._apply_overlays()
             if then:
                 then()
@@ -205,24 +202,17 @@ class MainWindow(Adw.ApplicationWindow):
 
         def done(fc):
             self.frigate_cfg = fc
-            cams = [n for n, c in fc.get("cameras", {}).items() if c.get("enabled", True)]
-            if cams != self._cameras:
-                self._cameras = cams
-                want = self.camera or (self.cfg or {}).get("frigate", {}).get("camera") or (cams[0] if cams else None)
-                self.cam_model.splice(0, self.cam_model.get_n_items(), cams)
-                if want in cams:
-                    self.cam_dd.set_selected(cams.index(want))
-                self.camera = self._selected_camera()
+            self._cameras = [n for n, c in fc.get("cameras", {}).items() if c.get("enabled", True)]
+            self._follow_camera()
             self._apply_overlays()
         run_async(self.api.frigate_config, done=done, error=lambda e: self.live.clear_frame(
             f"Frigate is not answering\n{e}") if not self.live.has_frame else None)
 
-    def _selected_camera(self) -> str | None:
-        i = self.cam_dd.get_selected()
-        return self._cameras[i] if 0 <= i < len(self._cameras) else None
-
-    def _camera_chosen(self, *_):
-        cam = self._selected_camera()
+    def _follow_camera(self) -> None:
+        """Show the alarm camera from Settings → Camera; with "All cameras" (or it isn't in Frigate), Frigate's
+        first camera."""
+        want = (self.cfg or {}).get("frigate", {}).get("camera")
+        cam = want if want in self._cameras else (self._cameras[0] if self._cameras else None)
         if cam and cam != self.camera:
             if self.live.mode:
                 self.cancel_drawing()

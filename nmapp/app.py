@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """NotifyMotion desktop app: one instance (a second launch, e.g. from the tray, opens the asked window in the first).
 
-  notifymotion-app [--library | --settings [PAGE] | --draw zone] [--camera NAME]
+  notifymotion-app [--library | --settings [PAGE] | --draw zone]
 """
 from __future__ import annotations
 
@@ -87,7 +87,6 @@ class Application(Adw.Application):
         ap.add_argument("--library", action="store_true")
         ap.add_argument("--settings", nargs="?", const="general")
         ap.add_argument("--draw", choices=("zone",))
-        ap.add_argument("--camera")
         ap.add_argument("--screenshot")          # development: save the window as PNG after a few seconds
         ap.add_argument("--screenshot-of", default="main", choices=("main", "settings", "library", "detail", "draw-demo"))
         ap.add_argument("--screenshot-delay", type=float, default=5.0)
@@ -95,7 +94,7 @@ class Application(Adw.Application):
             args, _ = ap.parse_known_args(cmdline.get_arguments()[1:])
         except SystemExit:
             return 2
-        self.present_main(args.camera)
+        self.present_main()
         if args.library:
             self.open_library()
         if args.settings:
@@ -138,13 +137,11 @@ class Application(Adw.Application):
 
     # MARK: windows
 
-    def present_main(self, camera: str | None = None):
+    def present_main(self):
         from .window import MainWindow
         if self.window is None:
             self.window = MainWindow(self)
             self.window.connect("close-request", self._main_closed)
-        if camera:
-            self.window.camera = camera
         self.window.present()
 
     def _main_closed(self, *_):
