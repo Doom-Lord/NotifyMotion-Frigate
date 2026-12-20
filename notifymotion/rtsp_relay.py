@@ -104,6 +104,9 @@ class Depacketizer:
             i = 1
             while i + 2 <= len(p):
                 n = struct.unpack("!H", p[i:i + 2])[0]
+                if i + 2 + n > len(p):          # a NAL cut short: this access unit can't be decoded
+                    self.broken = True
+                    break
                 self._add(bytes(p[i + 2:i + 2 + n]))
                 i += 2 + n
         elif t == 28 and len(p) >= 2:           # FU-A
@@ -286,6 +289,8 @@ class RtspRelay:
                 k, v = line.split(":", 1)
                 hdrs[k.strip().lower()] = v.strip()
         n = int(hdrs.get("content-length", "0") or 0)
+        if not 0 <= n <= 65536:
+            raise ValueError(f"bad Content-Length from go2rtc: {n}")
         self._fill(s, n)
         body, self._buf = self._buf[:n], self._buf[n:]
         return "reply", hdrs, body.decode(errors="replace")

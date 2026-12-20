@@ -817,8 +817,8 @@ class _Fault(Exception):
 
 
 def consumer_allowed(url: str, client: str) -> bool:
-    """Push alarms only to the subscriber itself, or to another real LAN address (some DVRs announce another
-    interface's address): never to loopback, unspecified, multicast or link-local addresses, nor to names."""
+    """Push alarms only to the subscriber itself, or to another private LAN address (some DVRs announce another
+    interface's address): never to public, loopback, unspecified, multicast or link-local addresses, nor to names."""
     host = urllib.parse.urlsplit(url).hostname or ""
     if client and host == client:
         return True
@@ -826,7 +826,7 @@ def consumer_allowed(url: str, client: str) -> bool:
         a = ipaddress.ip_address(host)
     except ValueError:
         return False
-    return not (a.is_loopback or a.is_unspecified or a.is_multicast or a.is_link_local or a.is_reserved)
+    return a.is_private and not (a.is_loopback or a.is_unspecified or a.is_multicast or a.is_link_local or a.is_reserved)
 
 
 def _xml(s: str) -> str:

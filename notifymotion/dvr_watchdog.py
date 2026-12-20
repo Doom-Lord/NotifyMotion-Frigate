@@ -6,7 +6,8 @@ While a DVR is watching the stream, a frame is taken from it every CHECK_EVERY s
 into Frigate's container, which has ffmpeg) and shrunk to a tiny grey picture. A live camera never gives exactly
 the same picture twice (the camera's clock, sensor noise); a stuck ffmpeg does. When a frame matches one of the
 earlier ones, the stream's ffmpeg is stopped and go2rtc starts a fresh one right away, the DVRs staying
-connected. If it freezes again soon after, the next restart waits longer (BACKOFF)."""
+connected. If it freezes again soon after, the next restart waits longer (BACKOFF). A nearly black picture
+(covered lens, night without IR) is skipped: it can be the same twice without anything being stuck."""
 from __future__ import annotations
 
 import hashlib
@@ -30,6 +31,7 @@ BACKOFF = (0, 60, 300, 900)  # s to wait before restarting again, after 0, 1, 2,
 LASTED = 1800.0             # s a restart has to hold for the count to start again
 SHOW_FOR = 600.0            # s an automatic restart stays in the DVR warning
 GRAB_TIMEOUT = 20.0
+DARK = 16                   # mean grey (0-255) below which a picture is too dark to judge
 INTERNAL_RTSP = 8554        # go2rtc's RTSP port inside Frigate's container
 OWN_AGENT = "Lavf"          # our own frame grab, as go2rtc lists it
 # Frigate's ffmpeg isn't on the container's PATH: the newest under /usr/lib/ffmpeg when go2rtc doesn't say
@@ -46,6 +48,10 @@ def ffmpeg_command(producer: dict) -> list[str]:
 def ere_escape(text: str) -> str:
     """`text` as a POSIX extended regex matching it literally (for pkill -f)."""
     return "".join("\\" + c if c in "\\.[]()*+?{}|^$" else c for c in text)
+
+
+def too_dark(raw: bytes) -> bool:
+    return bool(raw) and sum(raw) / len(raw) < DARK
 
 
 def fingerprint(raw: bytes) -> str | None:
@@ -127,6 +133,9 @@ class DvrWatchdog:
             self.error = err
             return
         self.error = None
+        if too_dark(raw):                       # black is black every time: no verdict, and start afresh
+            self._idle()
+            return
         fp = fingerprint(raw)
         if not self.detector.add(fp):
             if self.frozen_at:

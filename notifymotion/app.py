@@ -212,16 +212,7 @@ class App:
     def stop(self) -> None:
         self._stop.set()
         self.mqtt.stop()
-        if self.onvif:
-            self.onvif.stop()
-        if self.overlay:
-            self.overlay.stop()
-        if self.watchdog:
-            self.watchdog.stop()
-        if self.relay:
-            self.relay.stop()
-        if self.rtsp:
-            self.rtsp.stop()
+        self._stop_dvr()
         self.player.close()
 
     def _loop(self) -> None:
@@ -329,6 +320,7 @@ class App:
             except OSError as e:
                 self.dvr_error = f"RTSP port {d.relay_port}: {e.strerror or e}"
                 log.error("DVR channel off: %s", self.dvr_error)
+                self._stop_dvr()
                 return
             self.rtsp = rtsp
             self.relay = RtspRelay(rtsp, f"rtsp://127.0.0.1:{d.rtsp_port}/{d.stream}")
@@ -341,8 +333,17 @@ class App:
             srv.events.stop()
             self.dvr_error = f"port {d.port}: {e.strerror or e}"
             log.error("DVR channel off: %s", self.dvr_error)
+            self._stop_dvr()
             return
         self.onvif, self.dvr_error = srv, None
+
+    def _stop_dvr(self) -> None:
+        """Stop every part of the DVR channel that runs (at exit, or when one of its ports can't be had)."""
+        for part in ("onvif", "overlay", "watchdog", "relay", "rtsp"):
+            x = getattr(self, part)
+            if x:
+                x.stop()
+            setattr(self, part, None)
 
     def _dvr_snapshot(self) -> bytes | None:
         cam = self.cfg.frigate.camera or self._only_camera

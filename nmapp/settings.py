@@ -80,7 +80,7 @@ class SettingsWindow(Adw.Window):
 
         keys = Gtk.ShortcutController()
         keys.add_shortcut(Gtk.Shortcut.new(Gtk.ShortcutTrigger.parse_string("<Control>s"),
-                                           Gtk.CallbackAction.new(lambda *_: (self.save(self.stack.get_visible_child_name()), True)[1])))
+                                           Gtk.CallbackAction.new(lambda *_: (self._save_shortcut(), True)[1])))
         keys.add_shortcut(Gtk.Shortcut.new(Gtk.ShortcutTrigger.parse_string("Escape"),
                                            Gtk.CallbackAction.new(lambda *_: (self.close(), True)[1])))
         self.add_controller(keys)
@@ -147,6 +147,11 @@ class SettingsWindow(Adw.Window):
     def revert(self) -> None:
         self.cfg = copy.deepcopy(self.saved)
         self.build()
+
+    def _save_shortcut(self) -> None:
+        """Ctrl+S: the visible tab's changes; on a tab without any (always so on General), every tab's."""
+        page = self.stack.get_visible_child_name()
+        self.save(page if self._page_dirty(page) else None)
 
     def save(self, page: str | None = None, close_after: bool = False) -> None:
         """Save one tab's changes (page), or all of them (page None); with close_after, close the window once they
@@ -425,7 +430,7 @@ class SettingsWindow(Adw.Window):
             subprocess.Popen([str(exe)], start_new_session=True) if exe.exists() else None
         else:
             TRAY_DESKTOP.unlink(missing_ok=True)
-            subprocess.run(["pkill", "-f", "nmapp.tray"], check=False)
+            subprocess.run(["pkill", "-f", "python3 -m nmapp.tray"], check=False)
 
     def _set_app_login(self, on: bool) -> None:
         if on:

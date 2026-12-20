@@ -154,6 +154,27 @@ class SettingsApiTests(unittest.TestCase):
         self.assertFalse(r["restart"])
 
 
+class DvrStartFailureTests(unittest.TestCase):
+    """A DVR port that's taken turns the whole DVR channel off, not just its last part."""
+
+    def test_a_taken_port_stops_what_had_started(self):
+        import socket
+        for which in ("port", "relay_port"):
+            with self.subTest(which=which), tempfile.TemporaryDirectory() as tmp, socket.socket() as taken:
+                taken.bind(("0.0.0.0", 0))
+                taken.listen()
+                cfg = Config()
+                cfg.dvr.enabled, cfg.dvr.password, cfg.dvr.port, cfg.dvr.relay_port = True, "pw", 0, 0
+                setattr(cfg.dvr, which, taken.getsockname()[1])
+                cfg.frigate.api_url = "http://127.0.0.1:9"
+                cfg.dvr.overlay_file = str(Path(tmp) / "dvr_overlay.png")
+                with mock.patch("notifymotion.audio.list_sinks", return_value=[]):
+                    app = App(cfg, Path(tmp))
+                app._start_dvr()
+                self.assertTrue(app.dvr_error)
+                self.assertEqual([app.onvif, app.overlay, app.watchdog, app.relay, app.rtsp], [None] * 5)
+
+
 class DvrChannelTests(unittest.TestCase):
     """A line crossing raises the ONVIF motion alarm; the zone only when asked; disarmed per when_disarmed."""
 

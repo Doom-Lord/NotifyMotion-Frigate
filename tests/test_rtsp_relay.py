@@ -7,6 +7,7 @@ import struct
 import threading
 import time
 import unittest
+import unittest.mock
 
 from notifymotion import rtsp_relay as RL
 from notifymotion import rtsp_server as RS
@@ -69,6 +70,12 @@ class Depacketizing(unittest.TestCase):
         del pkts[3]                                              # a middle FU-A fragment of the IDR
         aus = [au for p in pkts for au in d.push(p)]
         self.assertEqual([[RL.nal_type(n) for n in nals] for nals, _ in aus], [[1], [1]])
+
+    def test_a_cut_short_stap_a_drops_the_access_unit(self):
+        d = RL.Depacketizer()
+        bad = stap_a(SPS, PPS)[:-2]                              # PPS's length says 4, only 2 bytes follow
+        self.assertEqual(d.push(rtp(1, 10, bad, True)), [])
+        self.assertEqual(d.push(rtp(2, 20, P, True)), [([P], 20)])
 
     def test_param_sets_go_in_front_of_every_keyframe(self):
         f = RL.ParamSets((SPS, PPS))
@@ -222,6 +229,37 @@ class EndToEnd(unittest.TestCase):
         self.assertNotIn(24, types)                              # no STAP-A
         self.assertEqual(self.go2rtc.agents[0], RL.USER_AGENT)
         self.assertTrue(self.relay.connected)
+
+    def test_a_bad_content_length_ends_the_connection(self):
+        for clen in ("-5", "999999999"):
+            with self.subTest(clen=clen):
+                c = DvrClient(self.port)
+                self.addCleanup(c.s.close)
+                head, _ = c.request("OPTIONS", f"rtsp://127.0.0.1:{self.port}/x", f"Content-Length: {clen}\r\n")
+                self.assertIn("400", head.split("\r\n")[0])
+                c.s.settimeout(5)
+                self.assertEqual(c.s.recv(100), b"")             # closed
+
+    def test_a_second_udp_setup_keeps_one_socket(self):
+        url = f"rtsp://127.0.0.1:{self.port}/hikvision_dvr/trackID=1"
+        c = DvrClient(self.port)
+        self.addCleanup(c.s.close)
+        ports = []
+        for _ in range(2):
+            head, _ = c.request("SETUP", url, "Transport: RTP/AVP;unicast;client_port=50000-50001\r\n")
+            self.assertIn("200 OK", head)
+            ports.append(head.split("server_port=")[1].split("-")[0])
+        self.assertEqual(ports[0], ports[1])
+
+    def test_connections_are_capped(self):
+        with unittest.mock.patch.object(RS, "MAX_CONNECTIONS", 1):
+            a = DvrClient(self.port)
+            self.addCleanup(a.s.close)
+            a.request("OPTIONS", "rtsp://x/")                    # a is in
+            b = socket.create_connection(("127.0.0.1", self.port), 5)
+            self.addCleanup(b.close)
+            b.settimeout(5)
+            self.assertEqual(b.recv(100), b"")                   # b is turned away
 
     def test_wrong_password_is_refused(self):
         c = DvrClient(self.port, pw="nope")

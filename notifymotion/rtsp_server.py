@@ -30,6 +30,8 @@ MAX_PAYLOAD = 1400
 QUEUE_FRAMES = 30       # ~2 s at 15 fps; beyond that a viewer skips to the next keyframe
 SR_INTERVAL = 5.0       # RTCP sender report, per viewer
 DESCRIBE_WAIT = 8.0     # s a DESCRIBE waits for the stream's parameter sets (go2rtc starting its ffmpeg)
+MAX_BODY = 65536        # largest request body (RTSP requests from a DVR have none, or a few bytes)
+MAX_CONNECTIONS = 32    # RTSP connections at once; DVRs use one or two each
 
 
 def split_annexb(data: bytes) -> list[bytes]:
@@ -250,9 +252,15 @@ class RTSPServer:
                 continue
             except OSError:
                 break
-            conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             with self._lock:
-                self._conns.add(conn)
+                full = len(self._conns) >= MAX_CONNECTIONS
+                if not full:
+                    self._conns.add(conn)
+            if full:
+                log.warning("DVR RTSP: %s refused: already %d connections", addr[0], MAX_CONNECTIONS)
+                conn.close()
+                continue
+            conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             threading.Thread(target=self._client, args=(conn, addr), name="rtsp-client", daemon=True).start()
 
     def _changed(self) -> None:
@@ -306,6 +314,9 @@ class RTSPServer:
                         k, v = l.split(":", 1)
                         hdrs[k.strip().lower()] = v.strip()
                 clen = int(hdrs.get("content-length", "0") or 0)
+                if not 0 <= clen <= MAX_BODY:
+                    reply(hdrs.get("cseq", "0"), 400, "Bad Request")
+                    break
                 while len(buf) < clen:
                     chunk = conn.recv(65536)
                     if not chunk:
@@ -359,8 +370,10 @@ class RTSPServer:
                             reply(cseq, 461, "Unsupported Transport")
                             continue
                         cp = int(m.group(1))
-                        udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                        udp.bind((conn.getsockname()[0], 0))
+                        udp = viewer.udp                # SETUP again: keep its socket (its thread may send on it)
+                        if udp is None:
+                            udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                            udp.bind((conn.getsockname()[0], 0))
                         sp = udp.getsockname()[1]
                         viewer.udp, viewer.udp_dest = udp, (addr[0], cp)
                         conn.settimeout(120)  # UDP: a DVR that vanished stops sending keep-alives; end the session

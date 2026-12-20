@@ -201,6 +201,8 @@ def test_push_consumers_must_be_real_lan_addresses():
     assert not O.consumer_allowed("http://0.0.0.0/notify", "192.168.1.20")
     assert not O.consumer_allowed("http://169.254.169.254/latest", "192.168.1.20")
     assert not O.consumer_allowed("http://localhost/notify", "192.168.1.20")
+    assert not O.consumer_allowed("http://8.8.8.8/notify", "192.168.1.20")             # not on the LAN
+    assert O.consumer_allowed("http://10.0.0.5/notify", "192.168.1.20")
     assert "&lt;x&gt;" in O.fault("Sender", "<x>")
 
 

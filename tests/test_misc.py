@@ -229,6 +229,8 @@ class WebTests(unittest.TestCase):
         self.assertIn(b"NotifyMotion", self.req("/").read())
         self.assertEqual(json.loads(self.req("/api/arm", {"on": False}).read())["armed"], False)
         self.assertFalse(self.app.armed)
+        self.assertEqual(json.loads(self.req("/api/arm?from=phone", {"on": True}).read())["armed"], True)
+        self.req("/api/arm", {"on": False})
         self.req("/api/mute", {"for": "rearm"})
         self.assertEqual(self.app.calls, [("mute", None)])
         with self.assertRaises(urllib.error.HTTPError) as e:

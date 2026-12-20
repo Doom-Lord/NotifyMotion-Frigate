@@ -384,7 +384,8 @@ class MainWindow(Adw.ApplicationWindow):
 
     def _render_banner(self, service_error: str | None) -> None:
         st, text, button, action = self.status, None, None, None
-        zones = self.camera_zones(self.cfg["frigate"]["camera"] or self.camera) if self.cfg else {}
+        alarm_cam = (self.cfg["frigate"]["camera"] or self.camera) if self.cfg else None
+        zones = self.camera_zones(alarm_cam) if self.cfg else {}
         if st is None:
             text, button, action = "The NotifyMotion service isn't answering: alarms may not ring.", "Start", "start"
         elif st["camera"].get("online") is False:
@@ -393,8 +394,8 @@ class MainWindow(Adw.ApplicationWindow):
             text, button, action = (f"Alarm speaker “{st['speaker']['configured']}” is not connected: alarms play on "
                                     f"{st['speaker']['name']}."), "Settings", "settings"
         elif self.cfg and self.frigate_cfg and self.cfg["zone"]["enabled"] and self.cfg["zone"]["name"] not in zones:
-            text, button, action = (f"Frigate has no zone “{self.cfg['zone']['name']}” on this camera: the zone can't "
-                                    f"ring."), "Choose Zone", "settings-detection"
+            text, button, action = (f"Frigate has no zone “{self.cfg['zone']['name']}” on camera {alarm_cam}: the zone "
+                                    f"can't ring."), "Choose Zone", "settings-detection"
         elif self.cfg and self.frigate_cfg and self.cfg["line"]["enabled"] and \
                 not {self.cfg["line"]["zone_a"], self.cfg["line"]["zone_b"]} <= set(zones):
             text, button, action = "The crossing line isn't drawn yet: it can't ring.", "Draw Line", "draw-line"

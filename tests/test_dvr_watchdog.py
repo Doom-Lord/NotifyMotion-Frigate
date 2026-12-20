@@ -17,7 +17,7 @@ FRAME = 64 * 36
 
 
 def frame(n: int) -> bytes:
-    return bytes([n % 256]) * FRAME
+    return bytes([100 + n % 100]) * FRAME                 # bright enough to judge (see wd.DARK)
 
 
 class Helpers(unittest.TestCase):
@@ -84,6 +84,13 @@ class WatchdogChecks(unittest.TestCase):
             self.w.check()
         self.assertEqual(self.kills(), [])
         self.assertIsNone(self.w.warning())
+
+    def test_a_dark_picture_is_not_called_frozen(self):
+        self.frames = [bytes([3]) * FRAME] * 5
+        for _ in range(5):
+            self.w.check()
+        self.assertEqual(self.kills(), [])
+        self.assertIsNone(self.w.frozen_at)
 
     def test_frozen_picture_is_restarted(self):
         self.frames = [frame(1), frame(2), frame(1), frame(3)]

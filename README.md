@@ -35,7 +35,7 @@ SecuritySpy.
 - **Sensible rules**: rings once per person, then a cooldown that ends early when the zone is empty again;
   parked cars don't ring; people and vehicles have separate cooldowns; a warning tone when the camera goes
   offline.
-- **Arm / disarm / mute**, by hand or on a daily schedule. Disarmed or muted, alarms are still recorded silently.
+- **Arm / disarm / mute**, by hand or on a daily schedule (set in the config file). Disarmed or muted, alarms are still recorded silently.
 - **Desktop app** (GTK 4 / libadwaita): live picture with the zone and line drawn on it, drawing the zone and line
   with the mouse, settings, and an alarm library with Frigate's pictures.
 - **Tray icon**: armed / muted / ringing at a glance, arm, mute and stop from the panel, a notification for each
@@ -82,7 +82,7 @@ The service itself is plain Python (standard library only: no pip, no virtualenv
 | Sound | `pw-play` (package `pipewire-bin`) and `pactl` (package `pulseaudio-utils`) |
 | Desktop app | GTK 4 + libadwaita for Python: `python3-gi`, `gir1.2-gtk-4.0`, `gir1.2-adw-1`, `python3-cairo`, `python3-gi-cairo` |
 | Tray icon | `gir1.2-xapp-1.0` (Cinnamon / XApp status icon) and `gir1.2-notify-0.7` |
-| DVR channel | an Intel GPU with VAAPI passed to the Frigate container (`/dev/dri/renderD128`) |
+| DVR channel | a spare ~5% of one CPU core (libx264 in Frigate's go2rtc); for its watchdog, `docker` access for your user (`sudo usermod -aG docker $USER`, then log in again) |
 
 On Linux Mint / Ubuntu / Debian:
 ```sh
@@ -178,20 +178,23 @@ You can also draw zones in Frigate's own UI (Settings → Masks / Zones) and pic
 ## The DVR channel
 Your DVR / NVR (or SecuritySpy) adds the laptop as an **ONVIF IP camera**. Its picture is Frigate's live
 picture with a box, label and score around every person / vehicle in the whole frame, plus NotifyMotion's zone
-and line, which blink for 4 s on an alarm. Its **Motion** alarm follows NotifyMotion (by default the line
-crossing; Settings → DVR also offers the zone, and "also when disarmed").
+and line, which blink for 4 s on an alarm. Its **Motion** alarm follows NotifyMotion: each alarm's **Rings on**
+ticks (Laptop, UGREEN USB, **DVR Beep**) choose where it rings; by default the line crossing beeps the DVR and
+the zone doesn't. Settings → DVR adds "also when disarmed".
 
 **Turn it on**: Settings → **DVR** → *DVR channel* on, **Save**. A password is generated; the page shows the
 address, port and password to enter in the DVR, and a **Send Test Alarm** button.
 
 **Frigate side**: the `nm_dvr_in` / `nm_dvr_h264` templates and the `<camera>_dvr` stream from
-[`config-snippet.yml`](frigate/config-snippet.yml). go2rtc encodes the stream on the Intel GPU only while
-someone watches; every extra viewer gets a copy at no extra GPU cost. The DVR is sent to NotifyMotion's own
+[`config-snippet.yml`](frigate/config-snippet.yml). go2rtc encodes the stream with libx264 on the CPU
+(~5% of one core) only while someone watches; every extra viewer gets a copy at no extra cost. The DVR is sent to NotifyMotion's own
 RTSP server on **8556** (`dvr.relay`), which re-serves that stream as the Mac app did (parameter sets in
 front of each keyframe, a viewer starts at a keyframe). With go2rtc's own RTSP, a Hikvision DVR recorded the
 channel and passed it to Hik-Connect but its monitor said "No Link". The DVR's web page live view doesn't show
 this channel either way; check the monitor or Hik-Connect. The service
-also checks the picture every 30 s while a DVR watches and restarts the stream if it freezes (`dvr.watchdog`).
+also checks the picture every 30 s while a DVR watches and restarts the stream if it freezes (`dvr.watchdog`;
+it runs `docker exec` into Frigate's container, so your user needs docker access). A nearly black picture
+(covered lens, no IR at night) isn't judged.
 
 **On a Hikvision DVR / NVR**: Camera → IP Camera → Custom Add: Protocol **ONVIF**, the laptop's IP,
 Management Port **8080**, the user name and password from Settings → DVR, Transfer Protocol **TCP**. Then
@@ -199,8 +202,8 @@ Event → Basic Event → **Motion** for that channel: enable it, Linkage Action
 schedule all day. Hikvision accepts line crossing / intrusion events only from its own cameras, so NotifyMotion's
 alarms arrive as Motion.
 
-**In SecuritySpy**: add a camera with Address = the laptop's IP, **HTTP port 8080** (ONVIF), **RTSP port 8554**
-(video), Profile **ONVIF**, Format **RTSP**, the user name and password from Settings → DVR. To trigger on
+**In SecuritySpy**: add a camera with Address = the laptop's IP, **HTTP port 8080** (ONVIF), **RTSP port 8556**
+(video: NotifyMotion's relay; **8554**, go2rtc's own, when `dvr.relay` is off), Profile **ONVIF**, Format **RTSP**, the user name and password from Settings → DVR. To trigger on
 NotifyMotion's alarms, set the camera's motion capture to use the camera's own (ONVIF) motion events.
 
 | | |
@@ -223,7 +226,7 @@ only). You can edit it by hand, then `systemctl --user restart notifymotion`. Se
 | `[line]`, `[line.sound]` | the two strip zones, direction, objects, score, cooldown, sound |
 | `[web]` | the phone page / API: on, port (8090), user, password |
 | `[health]` | camera offline after N seconds, warning sound |
-| `[schedule]` | arm / disarm times |
+| `[schedule]` | arm / disarm times (`enabled`, `arm_at`, `disarm_at`): config file only, not in Settings; when on, "Mute until morning" lasts until `disarm_at` |
 | `[dvr]` | DVR channel: on, ONVIF port (8080), user, password, stream name, what raises its alarm, overlay |
 
 | File | |
@@ -255,22 +258,23 @@ use a VPN (e.g. WireGuard or Tailscale) to reach the phone page from outside.
 | The zone never rings | the zone name in Settings → Detection must exist in Frigate for that camera (the app shows a banner if not) |
 | The line never rings | each strip should be about a stride wide, so a walking person is detected in both |
 | DVR / SecuritySpy doesn't connect | ONVIF is on **8080**, video on **8556** for the DVR (relay) and **8554** (go2rtc); `journalctl --user -u notifymotion` logs each new DVR address and refused logins |
+| DVR picture freezes and isn't restarted | Settings → DVR shows the watchdog's error; "no access to docker" → `sudo usermod -aG docker $USER` and log in again |
 | DVR doesn't beep | Settings → DVR shows its alarm subscriptions; set the channel's Motion action in the DVR; **Send Test Alarm** |
 | Another device can't reach the laptop | a firewall: `sudo ufw allow 8080,8090,8554,8556/tcp` |
 
 ## Development
 ```sh
-python3 -m unittest discover -s tests -t .        # 59 tests, no camera or Frigate needed
+python3 -m unittest discover -s tests -t .        # no camera or Frigate needed
 python3 -m notifymotion --config my.toml --verbose
 python3 -m nmapp
 ```
 | | |
 |---|---|
-| `notifymotion/` | the service: `rules.py` (alarm rules, pure), `app.py` (wiring, state, history), `mqtt.py` (minimal MQTT client), `audio.py` (PipeWire playback, speaker handling), `web.py` (phone page + API), `onvif.py` (ONVIF camera), `dvr_overlay.py` + `overlay.py` (zone / line drawing), `config.py` |
+| `notifymotion/` | the service: `rules.py` (alarm rules, pure), `app.py` (wiring, state, history), `mqtt.py` (minimal MQTT client), `audio.py` (PipeWire playback, speaker handling), `web.py` (phone page + API), `onvif.py` (ONVIF camera), `dvr_overlay.py` + `overlay.py` (zone / line drawing), `rtsp_server.py` + `rtsp_relay.py` (the DVR's RTSP: go2rtc's stream re-served), `dvr_watchdog.py` (restarts a frozen DVR picture), `config.py` |
 | `nmapp/` | the desktop app (`window.py`, `live.py`, `settings.py`, `library.py`, `client.py`) and the tray icon (`tray.py`, GTK 3) |
 | `sounds/`, `assets/` | tones, app and tray icons |
 | `frigate/` | Frigate / Mosquitto examples and the label patch |
-| `tests/` | unit tests (rules, config, API, ONVIF, overlay, geometry) |
+| `tests/` | unit tests (rules, config, API, ONVIF, RTSP relay, DVR watchdog, overlay, geometry) |
 
 **Coming from the Mac app**: detection, tracking, recording and snapshots moved to Frigate. The alarm rules,
 tones, zone rules, DVR (ONVIF) output and the app's look were carried over.

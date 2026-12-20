@@ -1,78 +1,92 @@
-# NotifyMotion for Frigate — Code Review
+# NotifyMotion for Frigate — Code Review (Round 2)
 
-**Date:** 2026-12-19
-**Tests:** `python3 -m unittest discover -s tests -t .` — **59/59 passed**
-
-## What's Already Strong
-
-- Clean separation between the pure logic (`rules.py`, `geometry.py`, `alarm.py`), the stdlib-only backend service (`notifymotion/`), and the GTK desktop/tray UI (`nmapp/`).
-- Atomic writes for config, state, history, and DVR overlay PNG.
-- Config file saved with `0600` permissions and validated by re-parsing before replace.
-- Constant-time credential comparisons (`hmac.compare_digest`).
-- Thoughtful Frigate/ONVIF integration (including Hikvision's post-200 connection reset quirk and a safe, self-disabling `frigate_label_patch.py`).
+**Date:** 2026-12-20
+**Commit:** `0d905fd` (`HEAD -> main`)
+**Tests:** `python3 -m unittest discover -s tests -t .` — **102/102 passed** (no warnings, no writes to `~/frigate`)
 
 ---
 
-## Bugs & Edge Cases
+## Status of Round 1 Findings
 
-### 1. False positives can hold the zone "occupied" for up to an hour
-- **File:** `notifymotion/rules.py` (lines 118–126)
-- `ZoneRule.handle()` returns early when `obj.get("false_positive")` is true without removing `eid` from `self.occupants`.
-- If an object enters the zone and is later marked as a false positive, it prevents `rearm_after_empty_seconds` from clearing the cooldown early until Frigate sends `end` or `FORGET_AFTER` (1 h) expires.
+Every major item from the first review has been addressed:
 
-### 2. DVR delivery result isn't persisted to disk
-- **File:** `notifymotion/app.py` (lines 273–299)
-- `_remember(entry)` appends `entry` to `history.jsonl` immediately with `"dvr": "sent"`.
-- When the ONVIF push finishes asynchronously, `done()` mutates `entry["dvr"]` in memory, so the live API shows the real outcome, but after a service restart `history.jsonl` still says `"sent"`.
-
-### 3. Config reload wipes cooldowns and temporarily uses the old zone polygon
-- **File:** `notifymotion/app.py` (lines 356–367)
-- `apply_config()` recreates `self.rules = Rules(...)` from scratch, clearing active cooldowns, `fired` IDs, and line tracks even for unrelated setting changes (volume, schedule, etc.).
-- It also copies the *old* `self.zone_shape` into the new `ZoneRule` until the background `_fetch_zone_shape` thread returns — so changing `zone.name` or `camera` can briefly evaluate against the wrong polygon.
-
-### 4. Hardcoded `"hikvision"` fallback when watching "all cameras"
-- **Files:** `notifymotion/app.py` (lines 256–259), `notifymotion/dvr_overlay.py` (line 75)
-- When `frigate.camera = ""` (all cameras), both `_dvr_snapshot()` and `DvrOverlay._fetch_zones()` fall back to `"hikvision"`.
-- If the camera has a different name, snapshots and overlays silently return nothing. (`notifymotion/app.py` line 182 already implements the safer single-camera fallback.)
-
-### 5. Uncaught `Content-Length` / `MessageLimit` parsing in ONVIF server
-- **File:** `notifymotion/onvif.py` (lines 766, 827–832)
-- `int(self.headers.get("Content-Length") or 0)` has no `try/except ValueError` and no `n < 0` check (a negative value calls `rfile.read(-1)` until EOF).
-- `op_PullMessages` doesn't guard `int(...)` on `MessageLimit` with a SOAP `_Fault`, so invalid input returns HTTP 500 instead of 400.
-
-### 6. Minor UI bugs in `nmapp/`
-- **Settings "Save" on close doesn't close** — `nmapp/settings.py` (lines 171–172): clicking *Save* in the "Save the changes?" dialog saves but leaves the window open.
-- **Fixed 3.5 s restart timer** — `nmapp/settings.py` (lines 146–147): after a restart-triggering save (e.g. toggling DVR, which auto-generates the password server-side), `reload()` runs once after 3.5 s; if systemd takes longer, the reload fails with a toast.
-- **Double filter/render on Library reload** — `nmapp/library.py` (lines 153–155): replacing `day_dd`'s model triggers `notify::selected` → `apply_filter()`, and line 155 calls `apply_filter()` again.
-- **Tray dedup key can collide** — `nmapp/tray.py` (line 148): `time + event_id` only has 1-second resolution for events without `event_id` (e.g. camera offline/back online). Adding a monotonic `id` on each history entry avoids this.
-- **Partial write on drawing save** — `nmapp/window.py` (lines 478–480): if `set_zones()` succeeds in Frigate but `save_config()` fails, Frigate and NotifyMotion drift out of sync.
-
-### 7. Tests touch the real DVR overlay path
-- Running `python3 -m unittest discover -s tests -t .` attempts to write `~/frigate/config/notifymotion/dvr_overlay.png` instead of a temp directory, which could overwrite the live overlay PNG outside a sandbox.
-- There are also a few `ResourceWarning`s (unclosed `HTTPError` / socket in `tests/test_onvif.py`).
-
-### 8. Small backend nits
-- **Locking** — `notifymotion/onvif.py` (lines 757–778): `_sub()`, `op_PullMessages()`, and `op_Renew()` read/mutate `self.events.subs` without holding `self.events.cond`.
-- **XML escaping** — `notifymotion/onvif.py` (lines 432–434): `fault()` does not pass `reason` through `_xml()`.
-- **Sink comparison** — `notifymotion/audio.py` (line 175): compares sink *lists* instead of *sets*, so PipeWire reordering triggers unnecessary retarget checks.
-- **Volume reset on loops** — `notifymotion/audio.py` (lines 206–210): `prepare()` resets `sink_volume` on *every* loop iteration; if someone manually lowers the volume while an alarm loops, it snaps back to `sink_volume` on the next repeat. Setting it once per playback start is friendlier.
-- **Global logger handler during config save** — `notifymotion/web.py` (lines 182–192): attaching `Collect` to the global `notifymotion.config` logger during `POST /api/config` can capture warnings from concurrent threads. Returning warnings directly from `parse()` avoids this.
+- **False positive holding zone "occupied"** — fixed in `notifymotion/rules.py` (lines 118–121).
+- **DVR result not persisted to disk** — fixed via `_amend()` patch records in `history.jsonl` (`notifymotion/app.py`, lines 151–158, 177–182, 370–372).
+- **Config reload wiping cooldowns / stale polygon** — fixed via `Rules.reconfigure()` and the `self.cfg is not cfg` guard in `_fetch_zone_shape()` (`notifymotion/rules.py`, lines 220–243; `notifymotion/app.py`, lines 271–272, 458–461).
+- **Hardcoded `"hikvision"` fallback** — fixed via `pick_camera()` / `_only_camera` (`notifymotion/config.py`, lines 165–170; `notifymotion/app.py`, lines 256–257, 348–350, 406; `notifymotion/dvr_overlay.py`, lines 76–77).
+- **ONVIF `Content-Length`, `MessageLimit`, lock discipline, XML escaping, `op_Subscribe` URL check** — all fixed in `notifymotion/onvif.py`.
+- **UI fixes** — Settings close-after-save (`close_after=True`), `after_restart()` polling instead of fixed 3.5 s timer, Library double-filter guard (`_quiet`), Tray monotonic `#id` dedup, and drawing-save rollback of Frigate zones are all in place.
+- **Backend hygiene** — `ContextVar` warnings in `config.py`, sink *set* comparison in `audio.py`, `MAX_PACKET = 1 MB` in `mqtt.py`, test isolation & clean sockets.
+- **UX additions** — DVR warnings surfaced across main banner, tray tooltip, phone page Health, and Library detail view; "Mute until morning" added; three tickable outputs (`Laptop`, `UGREEN USB`, `DVR Beep`); dedicated RTSP relay (`rtsp_server.py`, `rtsp_relay.py`) and frozen-picture watchdog (`dvr_watchdog.py`).
 
 ---
 
-## Security & Hardening (Home-LAN Context)
+## New & Remaining Findings
 
-- **Plaintext HTTP & static ONVIF nonce**: Both port `8090` (Basic auth) and port `8080` (ONVIF WS-Security / Digest) use plaintext HTTP, and `onvif.py` reuses a single `_nonce` without `nc`/timestamp replay checks. Normal for a trusted LAN and Hikvision compatibility — just never expose either port to the internet.
-- **Unrestricted `op_Subscribe` callback URL** — `notifymotion/onvif.py` (lines 743–746): accepts any `http://` URL (including `127.0.0.1`), which `_pusher` POSTs to on alarms. Restricting it to the requesting client's IP (or non-loopback LAN IPs) closes this cleanly.
-- **Auth sleep holds a thread** — `notifymotion/web.py` (line 59): `time.sleep(1.0)` on bad password blocks a worker thread; minor on a home LAN, easy to replace with lightweight rate limiting if desired.
-- **MQTT packet length** — `notifymotion/mqtt.py` (lines 124–135): no upper bound on incoming MQTT packet length.
+### Bugs & Edge Cases
+
+#### 1. Unbounded / negative `Content-Length` in RTSP server and relay
+- **Files:** `notifymotion/rtsp_server.py` (lines 308–314), `notifymotion/rtsp_relay.py` (lines 288–290)
+- In `rtsp_server.py`, `clen = int(hdrs.get("content-length", "0") or 0)` is neither range-checked nor capped. A negative value skips the read loop and causes `buf = buf[clen:]` to slice from the end of `buf`, corrupting framing; a huge value buffers memory without bound.
+- `rtsp_relay.py` has the same unguarded `content-length` parse when reading replies from go2rtc.
+
+#### 2. Partial startup leak in `_start_dvr()` when a port fails to bind
+- **File:** `notifymotion/app.py` (lines 317–345)
+- `_start_dvr()` starts `self.overlay` and `self.watchdog`, then `self.rtsp` and `self.relay`, then `OnvifServer`.
+- If `rtsp.start()` fails (port 8556 taken), `self.overlay` and `self.watchdog` keep running in the background.
+- If `OnvifServer.start()` fails (port 8080 taken), `self.overlay`, `self.watchdog`, `self.rtsp`, and `self.relay` all remain running even though `dvr_error` marks the DVR channel as off.
+
+#### 3. Truncated STAP-A NAL units are accepted instead of dropped
+- **File:** `notifymotion/rtsp_relay.py` (lines 103–108)
+- In `Depacketizer._payload()`, if a STAP-A entry's length extends past `len(p)` (`i + 2 + n > len(p)`), `p[i + 2:i + 2 + n]` silently yields a truncated NAL instead of setting `self.broken = True`.
+- Checking `if i + 2 + n > len(p): self.broken = True; break` prevents corrupt SPS/PPS/IDR bytes from reaching `ParamSets` or the DVR.
+
+#### 4. UDP `SETUP` socket leak & missing connection limit in RTSP server
+- **File:** `notifymotion/rtsp_server.py` (lines 245–256, 356–367)
+- If a client sends `SETUP` twice over UDP on the same TCP connection, the previous `viewer.udp` socket is overwritten without calling `close()`.
+- `_accept_loop()` also has no cap on concurrent client connections (unlike ONVIF's `MAX_SUBSCRIPTIONS = 16`).
+
+#### 5. Minor audio volume / status races
+- **File:** `notifymotion/audio.py`
+  - **Volume resets on every loop repeat** (lines 116, 258–261): `prepare()` runs inside the `while` loop, so if someone manually lowers the volume while an alarm is looping, the next repeat snaps it back to `sink_volume` / `laptop_volume`.
+  - **Early restore race on overlapping alarms** (lines 115, 263–273, 304–318): `_give_back()` checks `p.sink == sink` across active playbacks, but a newly started `_Playback` leaves `self.sink = None` until its thread executes line 115. Alarm 1 ending right as alarm 2 starts can briefly restore mute/volume before alarm 2 unmutes again.
+  - **Laptop `connected` status** (line 238): `speaker_status("laptop")` always reports `"connected": output == "laptop" or not spec`, even if a user-configured `laptop_speaker` name doesn't match any sink and fell back to default.
+
+#### 6. Watchdog false-positive risk on static dark frames
+- **File:** `notifymotion/dvr_watchdog.py` (lines 125–145)
+- `frigate/config-snippet.yml` passes `timestamp=0` to Frigate's annotated MJPEG stream. If the camera itself does not burn a live timestamp into the image and the scene is completely flat/black for a check interval (e.g. covered lens or IR off), two 64×36 grayscale frames can hash identically and trigger unnecessary ffmpeg restarts (rate-limited by backoff).
+- **Also:** `pkill -f` (`dvr_watchdog.py`, line 181) matches a literal substring; safe with query strings like `/api/hikvision?height=...`, though worth keeping in mind if a custom producer URL lacks a trailing delimiter.
+
+#### 7. Remaining small nits
+- **Unreachable `[schedule]` UI** — `nmapp/settings.py`: commit `897e5e3` removed the Schedule tab, though `[schedule]` is still active in `config.py`, `app.py`, `web.py`, and drives "Mute until morning". Users can only configure it by editing `config.toml` directly.
+- **`Ctrl+S` on General tab** — `nmapp/settings.py` (line 83): `General` has no `page_paths`, so `Ctrl+S` silently does nothing when viewing General even if another tab has unsaved edits.
+- **`pkill -f nmapp.tray` & unreaped `Popen`** — `nmapp/settings.py` (lines 403, 428) and `install.sh` (line 95): matching `python3 -m nmapp.tray` is more specific than `nmapp.tray`.
+- **`do_POST` query string** — `notifymotion/web.py` (line 141): still doesn't strip `?…` from `self.path` (unlike `do_GET`).
+- **`OnvifServer.clients` locking** — `notifymotion/onvif.py` (lines 875–877): mutated from HTTP handler threads without a lock (minor).
+- **`consumer_allowed()` allows public IPs** — `notifymotion/onvif.py` (lines 819–829): blocks hostnames, loopback, link-local, multicast, unspecified, and reserved addresses, but still allows raw public IPv4/IPv6 literals (not just `a.is_private`). Very low risk on a home LAN.
+- **Misleading banner wording when viewing another camera** — `nmapp/window.py` (line 396): `"Frigate has no zone “…” on this camera"` is shown even if the selected live-view camera isn't the configured alarm camera.
+- **Dead/legacy `PAUSE` handling** — `notifymotion/rtsp_server.py` (lines 384–385): `PAUSE` returns `200 OK` without pausing delivery (harmless for DVRs that only use `TEARDOWN`).
 
 ---
 
-## Feature & UX Suggestions
+## Documentation Drift (`README.md`)
 
-- **Surface DVR status outside Settings**: Right now if the DVR stops receiving ONVIF alarms (e.g. DVR reboot or DHCP IP change), you only notice in *Settings → DVR*. Showing `dvr` delivery problems in the main window banner, tray tooltip, phone page Health section, and the `dvr` outcome in Alarm Library detail rows makes failures immediately visible.
-- **Surface `overlay_error` in the main banner**: Displaying `dvr.overlay_error` alongside `dvr.error` helps catch missing `python3-cairo` or Docker volume/permission mismatches quickly.
-- **Schedule / snooze convenience**: A quick "armed by schedule" indicator or one-tap "Mute until morning" button on the phone page and tray works well for daily home alarm use.
-- **Frigate label patch checks**: Re-verify `frigate/frigate_label_patch.py` after Frigate upgrades (it already safely aborts if source lines changed).
-- **Test isolation**: Point `dvr.overlay_file` to a `TemporaryDirectory` in `tests/test_app.py` and close sockets/responses in `tests/test_onvif.py` so the suite is side-effect-free and warning-free.
+Several sections of `README.md` are now out of date after the recent commits:
+
+- **Line 263:** still says `# 59 tests` (now **102 tests**).
+- **Line 269:** omits `rtsp_server.py`, `rtsp_relay.py`, and `dvr_watchdog.py`.
+- **Lines 181–182:** still describes DVR routing as a *Settings → DVR* zone toggle rather than the three tickable `Rings on` outputs (`Laptop`, `UGREEN USB`, `DVR Beep`).
+- **Line 188:** still says go2rtc encodes *on the Intel GPU* — `frigate/config-snippet.yml` now uses `libx264` CPU encoding (`nm_dvr_h264`).
+- **Lines 202–204:** SecuritySpy instructions only mention RTSP port `8554` (go2rtc) and don't mention the relay port `8556`.
+- **Line 226:** still lists `[schedule]` alongside the app's Settings tabs even though the Schedule tab was removed.
+- **Requirement note:** `dvr_watchdog.py` calls `docker exec`, so `docker` CLI access (user in the `docker` group) should be noted under Requirements / Troubleshooting for the DVR watchdog.
+
+---
+
+## Suggestions
+
+1. **Tighten RTSP bounds** (`rtsp_server.py`, `rtsp_relay.py`): validate `0 <= clen <= 65536`, cap concurrent RTSP connections, close an existing `viewer.udp` on repeat `SETUP`, and mark truncated STAP-A packets `broken`.
+2. **Clean up on partial `_start_dvr()` failure** (`app.py`): call `self.stop()`'s DVR teardown helper (stopping overlay, watchdog, relay, and RTSP server) if either `rtsp.start()` or `OnvifServer.start()` raises `OSError`.
+3. **Sync `README.md` with the new architecture** (102 tests, `libx264`, relay port `8556`, 3 tickable outputs, `docker` group requirement, and either document or restore the Schedule UI).
+4. **Optionally tighten `consumer_allowed()`** (`onvif.py`) to require `a.is_private` for non-`client` addresses if you only ever expect LAN DVRs.
+5. **Re-check `frigate_label_patch.py`** after Frigate image updates (it already safely no-ops when source text changes).

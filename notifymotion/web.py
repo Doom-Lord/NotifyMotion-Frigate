@@ -138,7 +138,7 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(body, dict):
             self._json({"error": "bad request"}, 400)
             return
-        app, path = self.app, self.path
+        app, path = self.app, self.path.split("?", 1)[0]
         if path == "/api/arm":
             app.set_armed(bool(body.get("on")))
         elif path == "/api/mute":
@@ -288,7 +288,7 @@ function render(s){S=s;const st=$('state');
  h+=kv('Frigate',s.frigate===false?'offline':s.frigate?'online':'—',s.frigate===false?'bad':s.frigate?'ok':'');
  h+=kv('Event link (MQTT)',s.mqtt?'connected':'disconnected',s.mqtt?'ok':'bad');
  h+=kv('UGREEN USB',sp.connected?sp.name:'UNPLUGGED → '+sp.name,sp.connected?'ok':'bad');
- if(lp)h+=kv('Laptop speakers',lp.name,'ok');
+ if(lp)h+=kv('Laptop speakers',lp.connected?lp.name:'NOT FOUND → '+lp.name,lp.connected?'ok':'warn');
  const d=s.dvr||{};
  if(d.enabled)h+=kv('DVR channel',d.warning?'problem':d.subscribers+(d.subscribers===1?' DVR':' DVRs')+' subscribed',d.warning?'bad':'ok');
  if(d.warning)h+=kv('',d.warning,'warn');

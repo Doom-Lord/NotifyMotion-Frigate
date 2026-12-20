@@ -235,7 +235,7 @@ class SoundPlayer:
             return {"configured": spec, "connected": True, "name": s["description"] or s["name"]}
         t = self.target_for(output)
         name = "nothing (fallback off)" if t is NOWHERE else self._describe(t)
-        return {"configured": spec, "connected": output == "laptop" or not spec, "name": name}
+        return {"configured": spec, "connected": not spec, "name": name}  # not set: the default output is it
 
     def _sink_state(self, sink: str) -> tuple[str, bool] | None:
         vol = _run(["pactl", "get-sink-volume", sink]) or ""
@@ -301,7 +301,11 @@ class SoundPlayer:
             log.warning("lead-in copy failed (%s): playing the tone as it is", e)
             path = SOUND_DIR / f"{sound}.wav"
         self.stop(key)
-        ps = [_Playback(self, key, path, o, speakers, volume, mode) for o in targets.values()]
+        ps = []
+        for t, o in targets.items():
+            p = _Playback(self, key, path, o, speakers, volume, mode)
+            p.sink = t or default_sink()        # known before it starts: another alarm ending mustn't give it back
+            ps.append(p)
         with self._lock:
             self._active[key] = ps
         for p in ps:
