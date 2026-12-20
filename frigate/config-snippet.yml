@@ -1,5 +1,8 @@
 # Frigate config pieces NotifyMotion uses (merge into ~/frigate/config/config.yml). No credentials here:
-# put your own camera address in go2rtc.streams.hikvision.
+# put your own camera address in go2rtc.streams.
+#
+# The DVR takes the camera directly (its own connection); Frigate reads the camera through go2rtc, one
+# connection per stream: the main stream for recording, the sub-stream for detection.
 
 mqtt:
   # Local Mosquitto (docker-compose service, see docker-compose-snippet.yml): Frigate publishes events,
@@ -24,23 +27,64 @@ model:
   path: /config/model_cache/yolov9/yolov9-s-320.xml
   labelmap_path: /labelmap/coco-80.txt
 
+ffmpeg:
+  hwaccel_args: preset-vaapi      # Intel iGPU decoding (H.264 and H.265)
+
 go2rtc:
-  ffmpeg:
-    # NotifyMotion DVR channel: Frigate's annotated picture + NotifyMotion's zone/line overlay
-    # (/config/notifymotion/dvr_overlay.png, written by the service), encoded with libx264.
-    # Low delay: no input probing/buffering, the camera picture on wall-clock time (-copyts). The overlay PNG
-    # is re-read 5×/s (-re paces it; wall-clock stamps on it would defeat -re and decode it ~90×/s), and both
-    # inputs start at 0 for the overlay. ~40% of one core for the whole stream.
-    # TV-range BT.709 output (Frigate's MJPEG is full range; camera video and DVR decoders expect TV range).
-    nm_dvr_in: '-copyts -fflags nobuffer -flags low_delay -probesize 32 -analyzeduration 0 -use_wallclock_as_timestamps 1 -f mpjpeg -i {input} -threads 1 -re -f image2 -loop 1 -framerate 5 -i /config/notifymotion/dvr_overlay.png -filter_complex [0:v]scale=1280:720:in_range=pc:out_range=tv:out_color_matrix=bt709,fps=15,setpts=PTS-STARTPTS[b];[1:v]setpts=PTS-STARTPTS[o];[b][o]overlay=eof_action=repeat,format=yuv420p[v] -map [v]'
-    # libx264, one slice per frame, a keyframe every second: the Mac app's settings. With these, NotifyMotion's
-    # RTSP relay and TV range, the Hikvision DVR's monitor shows the picture (h264_vaapi + go2rtc's RTSP didn't;
-    # which of the three mattered wasn't narrowed down). libx264 costs ~5% of one core here.
-    nm_dvr_h264: '-c:v libx264 -preset veryfast -profile:v main -pix_fmt yuv420p -threads 2 -x264-params sliced-threads=0:rc-lookahead=0:sync-lookahead=0:scenecut=0 -g 15 -bf 0 -b:v 2500k -maxrate 3000k -bufsize 3000k -color_range tv -colorspace bt709 -flush_packets 1'
   streams:
-    hikvision:
+    hikvision:          # main stream: recording and Frigate's live view
       - rtsp://USER:PASSWORD@CAMERA-IP:554/Streaming/Channels/101
-    # The DVR / NVR / SecuritySpy channel: rtsp://<this laptop>:8554/hikvision_dvr (ONVIF on port 8080).
-    # Frigate refuses exec: sources, hence the templates above. Change "hikvision" in the URL for another camera.
-    hikvision_dvr:
-      - ffmpeg:http://127.0.0.1:5000/api/hikvision?height=720&fps=5&bbox=1&zones=0&timestamp=0&motion=0&regions=0&mask=0#input=nm_dvr_in#video=nm_dvr_h264
+    hikvision_sub:      # sub-stream (640x360 here): detection
+      - rtsp://USER:PASSWORD@CAMERA-IP:554/Streaming/Channels/102
+
+record:
+  # Only clips around a person in the alarm zone (see review below), kept 14 days.
+  enabled: true
+  continuous:
+    days: 0
+  motion:
+    days: 0
+  alerts:
+    pre_capture: 5
+    post_capture: 10
+    retain:
+      days: 14
+      mode: all
+  detections:
+    pre_capture: 5
+    post_capture: 10
+    retain:
+      days: 14
+      mode: all
+
+snapshots:            # the Alarm Library and the phone page show these
+  enabled: true
+  retain:
+    default: 14
+
+cameras:
+  hikvision:
+    ffmpeg:
+      inputs:
+        - path: rtsp://127.0.0.1:8554/hikvision
+          input_args: preset-rtsp-restream
+          roles:
+            - record
+        - path: rtsp://127.0.0.1:8554/hikvision_sub
+          input_args: preset-rtsp-restream
+          roles:
+            - detect
+    detect:
+      width: 640        # the sub-stream's size; zones are relative, so they keep their place
+      height: 360
+    live:
+      streams:
+        Stream 1: hikvision
+    # zones: drawn with NotifyMotion's Draw Zone (or Frigate's UI); NotifyMotion's alarm zone, e.g. outside_shop
+    review:
+      alerts:
+        labels: [person]
+        required_zones: [outside_shop]
+      detections:
+        labels: [person]
+        required_zones: [outside_shop]

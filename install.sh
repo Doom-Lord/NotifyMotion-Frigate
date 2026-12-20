@@ -58,13 +58,14 @@ mkdir -p "$icondir" "$HOME/.local/share/applications"
 cp "$here/assets/icon.png" "$icondir/$appid.png"
 mkdir -p "$HOME/.local/share/icons/hicolor/scalable/status"
 cp "$here"/assets/icons/*.svg "$HOME/.local/share/icons/hicolor/scalable/status/"
+rm -f "$HOME"/.local/share/icons/hicolor/scalable/status/notifymotion-{dvr,line}-symbolic.svg   # removed in 1.2
 gtk-update-icon-cache -q -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
 cat > "$HOME/.local/share/applications/$appid.desktop" <<EOS
 [Desktop Entry]
 Type=Application
 Name=NotifyMotion
 GenericName=Camera Alarm
-Comment=Alarm sounds for Frigate zones and lines
+Comment=Alarm sounds for a Frigate zone
 Exec=$HOME/.local/bin/notifymotion-app
 Icon=$appid
 Terminal=false

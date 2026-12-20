@@ -2,15 +2,12 @@
 services:
   frigate:
     image: ghcr.io/blakeblackshear/frigate:stable
-    # Readable box labels (white text on dark colours): frigate_label_patch.py, copied to
-    # ~/frigate/config/notifymotion/. Changes nothing if Frigate's code differs (after an update).
-    entrypoint: ["/bin/sh", "-c", "python3 /config/notifymotion/frigate_label_patch.py || true; exec /init"]
     devices:
-      - /dev/dri/renderD128:/dev/dri/renderD128     # Intel iGPU: VAAPI decode/encode + OpenVINO
+      - /dev/dri/renderD128:/dev/dri/renderD128     # Intel iGPU: VAAPI decode + OpenVINO
     ports:
       - "8971:8971"                 # Frigate web UI (HTTPS, login)
       - "127.0.0.1:5000:5000"       # local API without login: NotifyMotion only
-      - "8554:8554"                 # RTSP restream, incl. hikvision_dvr for the DVR
+      - "127.0.0.1:8554:8554"       # go2rtc's RTSP restream: Frigate's own inputs, localhost only
     # ... volumes, shm_size, tmpfs as in Frigate's docs
 
   mosquitto:
