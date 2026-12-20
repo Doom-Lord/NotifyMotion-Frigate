@@ -22,6 +22,7 @@ IDLE_AFTER = 30.0          # s without a viewer before the relay lets go of go2r
 READ_TIMEOUT = 10.0        # s without data: go2rtc's stream is gone
 KEEPALIVE = 20.0           # s between GET_PARAMETERs (go2rtc's session timeout is 60 s)
 BACKOFF = (1, 2, 5, 10)    # s between reconnects
+OUTAGE_WARN = 60.0         # s go2rtc's stream may be away before it's a warning (Frigate restarts in ~20 s)
 MAX_AU = 4 << 20           # bytes: a broken stream doesn't grow one access unit forever
 
 
@@ -155,6 +156,8 @@ class RtspRelay:
         self._sock: socket.socket | None = None
         self.connected = False
         self.error: str | None = None
+        self._down_since: float | None = None   # monotonic time the current outage began
+        self._warned = False                    # its warning is out
 
     def start(self) -> None:
         threading.Thread(target=self._run, name="rtsp-relay", daemon=True).start()
@@ -175,6 +178,7 @@ class RtspRelay:
         failures = 0
         while not self._stop.is_set():
             if not self.wanted():
+                self._down_since, self._warned = None, False
                 self._stop.wait(0.2)
                 continue
             try:
@@ -186,11 +190,25 @@ class RtspRelay:
                 self.error = str(e) or type(e).__name__
                 wait = BACKOFF[min(failures, len(BACKOFF) - 1)]
                 failures += 1
-                log.warning("DVR relay: go2rtc stream %s: %s (again in %d s)", self.url, self.error, wait)
+                self._failed(wait)
                 self._stop.wait(wait)
             finally:
                 self.connected = False
                 self.server.clear_params()
+
+    def _failed(self, wait: int) -> None:
+        """Log a failed attempt: info while go2rtc may just be restarting (with Frigate), one warning once the
+        outage has lasted OUTAGE_WARN, then info again until it's back."""
+        now = time.monotonic()
+        if self._down_since is None:
+            self._down_since = now
+        down = now - self._down_since
+        if down >= OUTAGE_WARN and not self._warned:
+            self._warned = True
+            log.warning("DVR relay: go2rtc stream %s away for %d s: %s (trying every %d s)", self.url, down,
+                        self.error, BACKOFF[-1])
+        else:
+            log.info("DVR relay: go2rtc stream %s: %s (again in %d s)", self.url, self.error, wait)
 
     # MARK: one RTSP session with go2rtc
 
@@ -213,7 +231,11 @@ class RtspRelay:
                 raise ValueError("go2rtc gave no session")
             self._request(s, "PLAY", self.url, [f"Session: {session}", "Range: npt=0.000-"])
             self.connected, self.error = True, None
-            log.info("DVR relay: connected to %s", self.url)
+            if self._down_since is not None:
+                log.info("DVR relay: connected to %s (away for %d s)", self.url, time.monotonic() - self._down_since)
+            else:
+                log.info("DVR relay: connected to %s", self.url)
+            self._down_since, self._warned = None, False
             self._pump(s, session, params)
         log.info("DVR relay: let go of %s (no DVR watching)", self.url)
 

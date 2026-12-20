@@ -503,7 +503,10 @@ class OnvifServer:
         if op not in PRE_AUTH:
             ws = ws_security_ok(root.find("s:Header", NS), self.username, self.password)
             if ws is False or (ws is None and not http_authorized("POST", http_auth, self.username, self.password, self._nonce)):
-                log.warning("ONVIF: %s refused (wrong or no username/password)", op)
+                if ws is None and not http_auth:    # no login at all: the first step of an HTTP Digest login
+                    log.debug("ONVIF: %s from %s without a login: asked for one", op, client_ip)
+                else:
+                    log.warning("ONVIF: %s from %s refused: wrong username or password", op, client_ip)
                 return (401 if ws is None else 400), fault("Sender", "Sender not Authorized", "ter:NotAuthorized")
         base = f"http://{local_ip}:{self.port}"
         try:
@@ -840,8 +843,9 @@ class _Fault(Exception):
 
 
 # Faults that are the right answer, not a problem: an operation we don't have (no OSD), a configuration that
-# doesn't exist (no audio), a subscription from before a restart. Not worth a warning each time a DVR asks.
-EXPECTED_FAULTS = re.compile(r"<s:Value>ter:(?:ActionNotSupported|NoConfig|ResourceUnknown)</s:Value>")
+# doesn't exist (no audio), a subscription from before a restart; and a refused login, which handle() logs
+# itself (a wrong password) or which is the normal first step of a Digest login. Not worth an "-> HTTP" warning.
+EXPECTED_FAULTS = re.compile(r"<s:Value>ter:(?:ActionNotSupported|NoConfig|ResourceUnknown|NotAuthorized)</s:Value>")
 
 
 def consumer_allowed(url: str, client: str) -> bool:

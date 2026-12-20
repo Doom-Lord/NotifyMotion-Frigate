@@ -151,6 +151,30 @@ def test_no_audio_is_answered_the_onvif_way_without_a_warning(server):
     assert sum("GetOSDOptions not supported" in r.getMessage() for r in records) == 1
 
 
+def test_a_login_challenge_is_quiet_a_wrong_password_is_not(server):
+    import logging
+    _, port = server
+    records = []
+    h = logging.Handler(logging.DEBUG)
+    h.emit = records.append
+    lg = logging.getLogger("notifymotion.dvr")
+    old_level = lg.level
+    lg.addHandler(h)
+    lg.setLevel(logging.DEBUG)
+    try:
+        code, _ = soap(port, "<trt:GetProfiles/>", "/onvif/media_service", header="")   # no login: a challenge
+        assert code == 401
+        loud = [r for r in records if r.levelno >= logging.WARNING]
+        assert not loud, [r.getMessage() for r in loud]
+        code, _ = soap(port, "<trt:GetProfiles/>", "/onvif/media_service", header=security(pw="nope"))
+        assert code == 400
+    finally:
+        lg.removeHandler(h)
+        lg.setLevel(old_level)
+    warnings = [r.getMessage() for r in records if r.levelno >= logging.WARNING]
+    assert warnings == ["ONVIF: GetProfiles from 127.0.0.1 refused: wrong username or password"], warnings
+
+
 def test_a_dtd_is_refused(server):
     _, port = server
     req = urllib.request.Request(f"http://127.0.0.1:{port}/onvif/device_service",

@@ -8,6 +8,7 @@ import threading
 import time
 import unittest
 import unittest.mock
+from unittest import mock
 
 from notifymotion import rtsp_relay as RL
 from notifymotion import rtsp_server as RS
@@ -94,6 +95,27 @@ class Depacketizing(unittest.TestCase):
         self.assertEqual(RL.track_url("rtsp://h:8554/s", sdp), "rtsp://h:8554/s/trackID=0")
         self.assertEqual(RL.track_url("rtsp://h:8554/s", sdp.replace("trackID=0", "rtsp://x/y")), "rtsp://x/y")
         self.assertEqual(RL.track_url("rtsp://h:8554/s", "m=video 0\r\n"), "rtsp://h:8554/s")
+
+
+class OutageLogging(unittest.TestCase):
+    """A Frigate restart (go2rtc away ~20 s) is info; a stream away for a minute is one warning."""
+
+    def test_short_outage_is_info_long_one_warns_once(self):
+        r = RL.RtspRelay(None, "rtsp://127.0.0.1:8554/x")
+        r.error = "DESCRIBE: 404 Not Found"
+        clock = [1000.0]
+        with mock.patch.object(RL.time, "monotonic", lambda: clock[0]), \
+                self.assertLogs("notifymotion.dvr", "INFO") as logs:
+            for t in (0, 1, 3, 8, 18, 30, 50):              # back after ~20 s in a Frigate restart: all info
+                clock[0] = 1000.0 + t
+                r._failed(1)
+            self.assertFalse(r._warned)
+            for t in (60, 70, 80):
+                clock[0] = 1000.0 + t
+                r._failed(10)
+        levels = [x.split(":", 1)[0] for x in logs.output]
+        self.assertEqual(levels.count("WARNING"), 1)
+        self.assertIn("away for 60 s", next(x for x in logs.output if x.startswith("WARNING")))
 
 
 class FakeGo2rtc:
