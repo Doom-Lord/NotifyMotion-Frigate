@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The control page for a phone on the home Wi-Fi: arm / disarm, mute, stop the sound, test the speaker,
-health and the latest alarms with Frigate's thumbnails. HTTP Basic auth (web.username / web.password);
+health and the latest alarms with pictures. HTTP Basic auth (web.username / web.password);
 actions are POSTs with a JSON body, which a page on another site cannot send without the browser asking first."""
 from __future__ import annotations
 
@@ -17,12 +17,12 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from .app import EVENT_ID
 from .audio import list_sinks
 from .config import OUTPUTS, SOUNDS, parse, save, to_dict
 
 log = logging.getLogger("notifymotion.web")
 
-EVENT_ID = re.compile(r"^[A-Za-z0-9.\-]{1,64}$")
 MUTES = {"15": 15, "60": 60, "rearm": None}   # minutes; None = until armed again ("morning" is its own)
 
 
@@ -101,11 +101,13 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"sinks": list_sinks(), "resolved": usb or None, "laptop": p.laptop_target()})
         elif m := re.fullmatch(r"/api/(thumb|snapshot)/([^/]+)", path):
             self._frigate_image(m.group(1), m.group(2))
+        elif m := re.fullmatch(r"/api/picture/([^/]+)", path):
+            self._backup_image(m.group(1))
         else:
             self._send(404, b"Not found", "text/plain")
 
     def _frigate_image(self, what: str, event_id: str) -> None:
-        if not EVENT_ID.match(event_id):
+        if not EVENT_ID.fullmatch(event_id):
             self._send(404, b"Not found", "text/plain")
             return
         name = "thumbnail.jpg" if what == "thumb" else "snapshot.jpg?bbox=1"
@@ -115,12 +117,24 @@ class Handler(BaseHTTPRequestHandler):
                 data = r.read(8_000_000)
                 ctype = r.headers.get("Content-Type", "image/jpeg")
         except (OSError, urllib.error.URLError):
-            self._send(404, b"No picture", "text/plain")
+            self._backup_image(event_id)
             return
         if not ctype.startswith("image/"):
-            self._send(404, b"No picture", "text/plain")
+            self._backup_image(event_id)
             return
         self._send(200, data, ctype, {"Cache-Control": "private, max-age=86400"})
+
+    def _backup_image(self, event_id: str) -> None:
+        """NotifyMotion's own picture of the alarm. Not cached: Frigate may still get a better one."""
+        path = self.app.picture_path(event_id)
+        try:
+            data = path.read_bytes() if path else None
+        except OSError:
+            data = None
+        if data is None:
+            self._send(404, b"No picture", "text/plain")
+        else:
+            self._send(200, data, "image/jpeg")
 
     def do_POST(self):
         if not self._authorized():

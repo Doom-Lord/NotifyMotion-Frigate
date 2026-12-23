@@ -3,16 +3,19 @@
 import base64
 import json
 import tempfile
+import threading
 import tomllib
 import unittest
 import urllib.error
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
 from notifymotion.geometry import contain_rect, coords_str, nearest, parse_coords
 from notifymotion.app import App
 from notifymotion.config import load, save, to_dict, write_default
+from notifymotion.rules import Trigger
 from notifymotion.web import serve
 
 
@@ -140,6 +143,60 @@ class SettingsApiTests(unittest.TestCase):
             self.call("/api/config", cfg)
         self.assertEqual(e.exception.code, 400)
         e.exception.close()
+
+    def _picture(self, what, eid):
+        r = urllib.request.Request(f"{self.base}/api/{what}/{eid}")
+        r.add_header("Authorization", "Basic " + base64.b64encode(b"admin:pw").decode())
+        with urllib.request.urlopen(r, timeout=5) as resp:
+            return resp.read()
+
+    def test_backup_picture(self):
+        """Taken from the camera at the alarm, served when Frigate has none, removed with its alarm."""
+        jpg, asked, events = b"\xff\xd8picture", [], {}
+
+        class Frigate(BaseHTTPRequestHandler):
+            def do_GET(self):
+                asked.append(self.path)
+                data = jpg if "/latest.jpg" in self.path else events.get(self.path.split("/")[3])
+                self.send_response(200 if data else 404)
+                self.send_header("Content-Type", "image/jpeg")
+                self.end_headers()
+                self.wfile.write(data or b"")
+
+            def log_message(self, *a):
+                pass
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Frigate)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        self.app.cfg.frigate.api_url = f"http://127.0.0.1:{srv.server_address[1]}"
+        with mock.patch.object(self.app.player, "play", return_value=["laptop"]):
+            for eid in ("1.5-abc", "2.5-def"):
+                self.app._trigger(Trigger("zone", "person", "person", eid, "front door", 0.9, 0.0))
+        for t in threading.enumerate():
+            if t.name == "picture":
+                t.join(5)
+        self.assertTrue(asked[0].startswith("/api/front%20door/latest.jpg"))
+        for what in ("thumb", "snapshot", "picture"):
+            self.assertEqual(self._picture(what, "1.5-abc"), jpg)
+        events["1.5-abc"] = b"frigate"                                  # Frigate's own comes first
+        self.assertEqual(self._picture("thumb", "1.5-abc"), b"frigate")
+        first = next(e["id"] for e in self.call("/api/history") if e["event_id"] == "1.5-abc")
+        self.call("/api/history/delete", {"ids": [first]})
+        self.assertEqual([p.name for p in self.app.pictures.iterdir()], ["2.5-def.jpg"])
+        for eid in ("1.5-abc", "..%2Fstate", "a%0A"):
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                self._picture("picture", eid)
+            self.assertEqual(e.exception.code, 404)
+            e.exception.close()
+
+    def test_no_backup_picture_when_frigate_is_down(self):
+        self.app.cfg.frigate.api_url = "http://127.0.0.1:1"
+        with self.assertLogs("notifymotion", "WARNING"):
+            self.app._save_picture("1.5-abc", "cam")
+        self.app._save_picture("../x", "cam")                           # not an event id: nothing is asked
+        self.assertEqual(list(self.app.pictures.iterdir()), [])
 
     def test_send_choice_needs_no_restart(self):
         cfg = to_dict(self.app.cfg)

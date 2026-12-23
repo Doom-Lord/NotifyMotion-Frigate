@@ -207,7 +207,7 @@ settings are saved.
 | File | |
 |---|---|
 | `~/.config/notifymotion/config.toml` | settings |
-| `~/.local/state/notifymotion/` | armed / mute state, alarm history, tone cache |
+| `~/.local/state/notifymotion/` | armed / mute state, alarm history, tone cache, a picture of each alarm (shown when Frigate kept none) |
 | `~/.local/share/notifymotion/app` | the installed app |
 | `~/.config/systemd/user/notifymotion.service` | the service |
 

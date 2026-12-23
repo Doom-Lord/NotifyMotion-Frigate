@@ -6,8 +6,10 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import threading
 import time
+import urllib.parse
 import urllib.request
 from collections import deque
 from datetime import datetime, timedelta
@@ -27,6 +29,7 @@ HISTORY_MAX = 2000
 HEALTH_EVERY = 15.0
 TICK = 5.0
 ZONE_SHAPE_EVERY = 60.0
+EVENT_ID = re.compile(r"[A-Za-z0-9.\-]{1,64}")     # it names a file and goes into URLs: nothing else in it
 
 
 def _write_json(path: Path, data) -> None:
@@ -53,6 +56,8 @@ class App:
         self.state_dir = state_dir
         state_dir.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
+        self.pictures = state_dir / "pictures"  # the camera at each alarm, for events Frigate doesn't keep
+        self.pictures.mkdir(exist_ok=True)
         self.rules = Rules(cfg.zone, cfg.frigate.camera)
         self.zone_shape: tuple = ([], 0, 0)     # the alarm zone's outline (0..1) and Frigate's detect size
         self.zone_shape_error: str | None = None
@@ -129,10 +134,44 @@ class App:
         tmp.write_text("".join(json.dumps(e) + "\n" for e in self.history))
         os.replace(tmp, self.state_dir / "history.jsonl")
         self._history_lines = len(self.history)
+        self._prune_pictures()
+
+    # MARK: pictures
+
+    def picture_path(self, event_id: str) -> Path | None:
+        return self.pictures / f"{event_id}.jpg" if EVENT_ID.fullmatch(event_id) else None
+
+    def _save_picture(self, event_id: str, camera: str) -> None:
+        """Keep the camera's picture of this moment. Frigate drops the event (and its picture) of someone who
+        hardly moved while it tracked them, so the Library can't count on Frigate's own."""
+        path = self.picture_path(event_id)
+        if path is None or not camera:
+            return
+        url = f"{self.cfg.frigate.api_url}/api/{urllib.parse.quote(camera, safe='')}/latest.jpg?bbox=1&quality=80"
+        tmp = path.with_suffix(".tmp")
+        try:
+            with urllib.request.urlopen(url, timeout=5) as r:
+                data = r.read(8_000_000)
+            if not data.startswith(b"\xff\xd8"):
+                raise ValueError("not a JPEG")
+            tmp.write_bytes(data)
+            os.replace(tmp, path)
+        except (OSError, ValueError) as e:
+            log.warning("no backup picture for this alarm: %s", e)
+
+    def _prune_pictures(self) -> None:
+        """Remove the pictures of alarms no longer in the history (call with self.lock held)."""
+        keep = {f"{e.get('event_id')}.jpg" for e in self.history}
+        try:
+            for p in self.pictures.glob("*.jpg"):
+                if p.name not in keep:
+                    p.unlink(missing_ok=True)
+        except OSError as e:
+            log.warning("removing old pictures failed: %s", e)
 
     def delete_history(self, ids: set[int] | None) -> int:
-        """Remove these alarms from the Library (None = all of them); → how many went. Frigate's own events,
-        pictures and recordings are not touched."""
+        """Remove these alarms and their backup pictures from the Library (None = all of them); → how many
+        went. Frigate's own events, pictures and recordings are not touched."""
         with self.lock:
             keep = [] if ids is None else [e for e in self.history if e.get("id") not in ids]
             gone = len(self.history) - len(keep)
@@ -252,6 +291,7 @@ class App:
                  "result": "played" if played else verdict,
                  "speaker": " + ".join(rang) if played else None}
         self._remember(entry)
+        threading.Thread(target=self._save_picture, args=(t.event_id, t.camera), name="picture", daemon=True).start()
 
     def _check_camera(self) -> None:
         cam = self.cfg.frigate.camera

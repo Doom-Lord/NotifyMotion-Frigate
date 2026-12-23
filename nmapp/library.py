@@ -225,7 +225,7 @@ class LibraryWindow(Adw.Window):
         else:
             missing = Gtk.Image(icon_name="notifymotion-picture-unavailable-symbolic", pixel_size=48, visible=False,
                                 halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER, css_classes=["dim-label"],
-                                tooltip_text="Frigate no longer has this picture")
+                                tooltip_text="No picture of this alarm")
             pic_w = Gtk.Overlay(child=pic)
             pic_w.add_overlay(missing)
             self._thumb(eid, pic, missing)
@@ -325,7 +325,7 @@ class LibraryWindow(Adw.Window):
 
         def error(err):
             if idx == self.detail_index:
-                self.big_msg.set_label("Frigate no longer has this picture" if self.big.get_paintable() is None
+                self.big_msg.set_label("No picture of this alarm" if self.big.get_paintable() is None
                                        else "")
                 self.big_msg.set_visible(self.big.get_paintable() is None)
         run_async(self.api.snapshot, eid, done=done, error=error)

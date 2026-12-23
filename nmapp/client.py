@@ -88,6 +88,17 @@ class Api:
             req.add_header("Content-Type", "application/json")
         return json.loads(self._open(req, timeout))
 
+    def _picture(self, event_id: str, frigate_name: str) -> bytes:
+        """Frigate's picture of the alarm, or the one the service took when Frigate kept none."""
+        eid = urllib.parse.quote(event_id, safe="")
+        try:
+            return self.frigate(f"/api/events/{eid}/{frigate_name}")
+        except ApiError:
+            if not self.web_enabled:
+                raise
+            req = urllib.request.Request(f"{self.base}/api/picture/{eid}", headers={"Authorization": self._auth})
+            return self._open(req, 5.0)
+
     def frigate(self, path: str, timeout: float = 8.0) -> bytes:
         return self._open(urllib.request.Request(self.frigate_url + path), timeout)
 
@@ -153,10 +164,10 @@ class Api:
         return self.frigate(f"/api/{urllib.parse.quote(camera)}/latest.jpg?{q}", timeout=4)
 
     def thumbnail(self, event_id: str) -> bytes:
-        return self.frigate(f"/api/events/{urllib.parse.quote(event_id)}/thumbnail.jpg")
+        return self._picture(event_id, "thumbnail.jpg")
 
     def snapshot(self, event_id: str) -> bytes:
-        return self.frigate(f"/api/events/{urllib.parse.quote(event_id)}/snapshot.jpg?bbox=1&h=1080")
+        return self._picture(event_id, "snapshot.jpg?bbox=1&h=1080")
 
     def set_zones(self, camera: str, zones: dict[str, dict]):
         """zones: name -> {"coordinates": "x,y,...", "objects": [...]}; applied live (no Frigate restart)."""
